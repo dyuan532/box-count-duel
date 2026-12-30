@@ -139,6 +139,55 @@
       startX0: -1.42,
     },
 
+    sway: {
+      phase: 'swinging',
+      platformZ: 0,
+      lowerTargetZ: -13.5,
+      phaseT: 0,
+      swingPhase: 0,
+      yawPhase: 0,
+      swingAmp: 1,
+      ampAtPhaseStart: 1,
+      lastDropSide: 0,
+      droppedCount: 0,
+      dropQuota: 4,
+      nextDropAtSec: 1.75,
+      swingStopAtSec: 7.2,
+    },
+
+    truck: {
+      yaw: BASE_YAW,
+      startYaw: BASE_YAW,
+      targetYaw: BASE_YAW,
+      steerAngle: 0,
+      bodyRoll3D: 0,
+      phase: 'cruise',
+      phaseTimer: 0.25,
+      turnSide: 'right',
+      autoSeq: ['right', 'left', 'left', 'right'],
+      autoIdx: 0,
+      slidThisTurn: false,
+      columnSlides: [],
+      occluders: [],
+      lastVisibleActiveCount: 0,
+    },
+
+    ship: {
+      dir: 1,
+      u: 0,
+      passDuration: 5.8,
+      pauseDuration: 0.22,
+      pauseTimer: 0,
+      inPause: false,
+      chanAng: 0.26,
+      travelHalf: 11.5,
+      s: -11.5,
+      heading: 0.26,
+      heaveZ: 0,
+      roll3D: 0,
+      pitch3D: 0,
+    },
+
     players: {
       1: { score: 0, count: 0, penaltyUntilMs: 0, flipped: false },
       2: { score: 0, count: 0, penaltyUntilMs: 0, flipped: !isInitiallyLandscape },
@@ -178,6 +227,36 @@
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.045);
+  }
+
+  function playStampPressSound() {
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const clickOsc = ctx.createOscillator();
+    const clickGain = ctx.createGain();
+    clickOsc.type = 'square';
+    clickOsc.frequency.setValueAtTime(860, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(220, now + 0.028);
+    clickGain.gain.setValueAtTime(0.075, now);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
+    clickOsc.connect(clickGain);
+    clickGain.connect(ctx.destination);
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.032);
+
+    const thumpOsc = ctx.createOscillator();
+    const thumpGain = ctx.createGain();
+    thumpOsc.type = 'triangle';
+    thumpOsc.frequency.setValueAtTime(215, now + 0.012);
+    thumpOsc.frequency.exponentialRampToValueAtTime(64, now + 0.078);
+    thumpGain.gain.setValueAtTime(0.2, now + 0.012);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.086);
+    thumpOsc.connect(thumpGain);
+    thumpGain.connect(ctx.destination);
+    thumpOsc.start(now + 0.012);
+    thumpOsc.stop(now + 0.09);
   }
 
   function playResultChime(success) {
@@ -247,19 +326,36 @@
   }
 
   function projectPoint3D(wx, wy, wz, cam) {
+    const effZ = cam.truckBodyRoll
+      ? wz + (wy - (cam.rollCenterY !== undefined ? cam.rollCenterY : cam.cy)) * cam.truckBodyRoll
+      : wz;
     const dx = wx - cam.cx;
     const dy = wy - cam.cy;
     const rx = dx * cam.cosYaw - dy * cam.sinYaw;
     const ry = dx * cam.sinYaw + dy * cam.cosYaw;
 
     const px = rx * cam.scale;
-    const py = (ry * SIN_PITCH - wz * COS_PITCH) * cam.scale;
+    const py = (ry * SIN_PITCH - effZ * COS_PITCH) * cam.scale;
 
     return {
       sx: cam.ox + px * cam.cosRoll - py * cam.sinRoll + cam.shakeX,
       sy: cam.oy + px * cam.sinRoll + py * cam.cosRoll + cam.shakeY,
-      depth: ry * COS_PITCH + wz * SIN_PITCH,
+      depth: ry * COS_PITCH + effZ * SIN_PITCH,
     };
+  }
+
+  function pointInScreenPoly(px, py, pts) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const xi = pts[i].sx;
+      const yi = pts[i].sy;
+      const xj = pts[j].sx;
+      const yj = pts[j].sy;
+      const intersect =
+        yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-9) + xi;
+      if (intersect) inside = !inside;
+    }
+    return inside;
   }
 
   function pointInConvexPolygon(pt, poly) {
@@ -406,6 +502,64 @@
     state.splashRipples = [];
     state.nextSplashAtSec = 0.08;
 
+    if (levelId === 'truck') {
+      const startRight = state.round % 2 === 1;
+      state.truck = {
+        yaw: BASE_YAW,
+        startYaw: BASE_YAW,
+        targetYaw: BASE_YAW,
+        steerAngle: 0,
+        bodyRoll3D: 0,
+        phase: 'cruise',
+        phaseTimer: 0.25,
+        turnSide: startRight ? 'right' : 'left',
+        autoSeq: startRight ? ['right', 'left', 'left', 'right'] : ['left', 'right', 'right', 'left'],
+        autoIdx: 0,
+        slidThisTurn: false,
+        columnSlides: [],
+        occluders: [],
+        lastVisibleActiveCount: 0,
+      };
+      cubes.forEach((c) => {
+        c.wx = c.x;
+        c.wy = c.y;
+        c.wz = c.z;
+      });
+    }
+
+    if (levelId === 'ship') {
+      const chanAng = 0.26;
+      const initHalf = 11.5 + G * 0.9;
+      state.ship = {
+        dir: 1,
+        u: 0,
+        passDuration: 4.8 + G * 0.3,
+        pauseDuration: 0.22,
+        pauseTimer: 0,
+        inPause: false,
+        chanAng,
+        travelHalf: initHalf,
+        s: -initHalf,
+        heading: chanAng,
+        heaveZ: 0,
+        roll3D: 0,
+        pitch3D: 0,
+      };
+      const mid = (G - 1) * 0.5;
+      const cosH = Math.cos(chanAng);
+      const sinH = Math.sin(chanAng);
+      const shipX = -initHalf * cosH;
+      const shipY = -initHalf * sinH;
+      cubes.forEach((c) => {
+        const du = c.x - mid;
+        const dv = c.y - mid;
+        c.wx = shipX + du * cosH - dv * sinH;
+        c.wy = shipY + du * sinH + dv * cosH;
+        c.wz = c.z;
+        c.shipYaw = chanAng;
+      });
+    }
+
     if (levelId === 'carriers') {
       const ratCount = 6;
       const furs = ['#5c626d', '#6e5d4f', '#4e5561', '#7d6b5d'];
@@ -427,6 +581,38 @@
     }
 
     if (levelId === 'sway') {
+      state.sway = {
+        phase: 'swinging',
+        platformZ: 0,
+        lowerTargetZ: -13.5,
+        phaseT: 0,
+        swingPhase: 0,
+        yawPhase: 0,
+        swingAmp: 1,
+        ampAtPhaseStart: 1,
+        lastDropSide: 0,
+        droppedCount: 0,
+        dropQuota: Math.max(3, Math.min(cubes.length - 1, Math.ceil(cubes.length * 0.5))),
+        nextDropAtSec: 1.75,
+        swingStopAtSec: 7.4,
+      };
+      cubes.forEach((c) => {
+        c.wx = c.x;
+        c.wy = c.y;
+        c.wz = c.z;
+        c.swayFalling = false;
+        c.swayFallen = false;
+        c.onSurface = true;
+        c.slideSpeed = 0;
+        c.outX = 0;
+        c.outY = 0;
+        c.fallYaw = 0;
+        c.fallVX = 0;
+        c.fallVY = 0;
+        c.fallVZ = 0;
+        c.fallSpin = 0;
+      });
+
       const swoopCount = 4;
       const perchCount = 2;
       const cx = (G - 1) / 2;
@@ -842,12 +1028,132 @@
     return { cubes, count: cubes.length, gridSize: G };
   }
 
+  // Guarantees clearly visible double (2-high) and triple (3-high) stacked columns inside the moving van
+  function generateTruckFormation(rawTarget, preset) {
+    const G = preset.grid;
+    const target = Math.max(6, rawTarget);
+    const maxH = Math.max(3, preset.maxH);
+
+    for (let attempt = 0; attempt < 240; attempt++) {
+      const heights = Array.from({ length: G }, () => Array(G).fill(0));
+      const cubes = [];
+
+      // Seed explicit triple (3-high) and double (2-high) stacks scaled to target count
+      const planned = [3, 2];
+      if (target >= 10) planned.push(attempt % 2 === 0 ? 3 : 2);
+      if (target >= 13) planned.push(2);
+      if (target >= 16) planned.push(3);
+
+      const allCells = [];
+      for (let x = 0; x < G; x++) {
+        for (let y = 0; y < G; y++) {
+          allCells.push({ x, y });
+        }
+      }
+
+      // Shuffle cells, biasing earlier picks slightly away from the very frontmost corner (G-1, G-1)
+      // so 3-high stacks never occlude smaller boxes behind them at the initial 45-degree angle
+      const shuffled = allCells
+        .slice()
+        .sort((a, b) => a.x + a.y - (b.x + b.y) + (Math.random() - 0.5) * 3.4);
+
+      let possible = true;
+      for (const wantH of planned) {
+        if (cubes.length + wantH > target) continue;
+        let placed = false;
+        for (const cell of shuffled) {
+          if (heights[cell.x][cell.y] !== 0) continue;
+          const stackCubes = [];
+          for (let z = 0; z < wantH; z++) {
+            stackCubes.push({
+              x: cell.x,
+              y: cell.y,
+              z,
+              wx: cell.x,
+              wy: cell.y,
+              wz: z,
+              carriedBy: -1,
+            });
+          }
+          if (allCubesClearlyVisible(cubes.concat(stackCubes), G)) {
+            heights[cell.x][cell.y] = wantH;
+            cubes.push(...stackCubes);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) {
+          possible = false;
+          break;
+        }
+      }
+      if (!possible) continue;
+
+      let guard = 0;
+      while (cubes.length < target && guard < 180) {
+        guard++;
+        const cell = allCells[Math.floor(Math.random() * allCells.length)];
+        const h = heights[cell.x][cell.y];
+        if (h >= maxH) continue;
+        const cand = {
+          x: cell.x,
+          y: cell.y,
+          z: h,
+          wx: cell.x,
+          wy: cell.y,
+          wz: h,
+          carriedBy: -1,
+        };
+        if (allCubesClearlyVisible(cubes.concat(cand), G)) {
+          heights[cell.x][cell.y] = h + 1;
+          cubes.push(cand);
+        }
+      }
+
+      if (cubes.length !== target) continue;
+
+      let hasDouble = false;
+      let hasTriple = false;
+      for (let x = 0; x < G; x++) {
+        for (let y = 0; y < G; y++) {
+          if (heights[x][y] === 2) hasDouble = true;
+          if (heights[x][y] >= 3) hasTriple = true;
+        }
+      }
+      if (!hasDouble || !hasTriple) continue;
+
+      const sorted = cubes.slice().sort((a, b) => {
+        const da = a.x + a.y;
+        const db = b.x + b.y;
+        if (da !== db) return da - db;
+        return a.z - b.z;
+      });
+      sorted.forEach((c, idx) => {
+        c.order = idx + 1;
+      });
+      initLevelEntities('truck', sorted, G);
+      return { cubes: sorted, count: sorted.length, gridSize: G };
+    }
+
+    // Deterministic fallback with guaranteed 3-high + 2-high stacks
+    const fallback = generateStationaryCubes(target, G, maxH, 0, G - 1, false);
+    fallback.forEach((c, idx) => {
+      c.order = idx + 1;
+    });
+    initLevelEntities('truck', fallback, G);
+    return { cubes: fallback, count: fallback.length, gridSize: G };
+  }
+
   function generateCubeFormation(levelId) {
     const preset = DIFFICULTY_PRESETS[state.difficulty] || DIFFICULTY_PRESETS.medium;
     const target = preset.min + Math.floor(Math.random() * (preset.max - preset.min + 1));
 
     if (levelId === 'conveyor') {
       return generateConveyorFormation(target);
+    }
+
+    if (levelId === 'truck') {
+      return generateTruckFormation(target, preset);
     }
 
     if (levelId === 'carriers') {
@@ -941,22 +1247,22 @@
     if (motionAmp <= 0.001 || cube.carriedBy !== -1) return 0;
 
     if (levelId === 'truck') {
-      const cycle = 1.35;
+      const cycle = 1.45;
       const lag = (cube.wx + cube.wy) * 0.045;
       const localT = (tSec - lag) % cycle;
       let hop = 0;
-      if (localT > 0 && localT < 0.42) {
-        const u = localT / 0.42;
-        hop = Math.sin(u * Math.PI) * (0.42 + cube.z * 0.14);
+      if (localT > 0 && localT < 0.38) {
+        const u = localT / 0.38;
+        hop = Math.sin(u * Math.PI) * (0.22 + cube.z * 0.08);
       }
-      const gravel = Math.sin(tSec * 28 + cube.wx * 3.1 + cube.wy * 2.3) * 0.028;
+      const gravel = Math.sin(tSec * 26 + cube.wx * 3.1 + cube.wy * 2.3) * 0.018;
       return Math.max(0, hop + gravel) * motionAmp;
     }
 
     if (levelId === 'ship') {
       // Subtle cargo jostle when the boat's bow slaps a larger ocean swell
-      const swell = Math.max(0, Math.sin(tSec * 1.85 - cube.wx * 0.35));
-      const crestJostle = Math.pow(swell, 4) * (0.09 + cube.z * 0.035);
+      const swell = Math.max(0, Math.sin(tSec * 2.15 - cube.x * 0.35));
+      const crestJostle = Math.pow(swell, 4) * (0.08 + cube.z * 0.032);
       return crestJostle * motionAmp;
     }
 
@@ -1119,20 +1425,24 @@
       }
     }
 
-    // Swooping & Crate-Hopping Birds on the Bumpy Truck level
+    // Swooping & Crate-Hopping Birds
     const cx = (G - 1) / 2;
+    const isSway = state.activeLevelId === 'sway' && state.sway;
+    const swayZ = isSway ? state.sway.platformZ : 0;
+    const swayAway = isSway && state.sway.phase !== 'swinging';
     const topCubes = [];
     if (state.birds.some((b) => b.kind === 'perch')) {
       const map = new Map();
       state.cubes.forEach((c) => {
-        if (c.carriedBy !== -1) return;
+        if (c.carriedBy !== -1 || c.swayFalling || c.swayFallen) return;
         const k = `${c.x},${c.y}`;
         if (!map.has(k) || map.get(k).z < c.z) map.set(k, c);
       });
       topCubes.push(...map.values());
     }
 
-    for (const b of state.birds) {
+    for (let bi = 0; bi < state.birds.length; bi++) {
+      const b = state.birds[bi];
       if (b.kind === 'swoop') {
         const a = b.orbitPhase + tSec * b.orbitSpeed;
         const nx = cx + Math.cos(a) * b.radiusX;
@@ -1152,21 +1462,57 @@
           continue;
         }
 
+        // While the crane pallet lowers off-screen & winches back up, circle smoothly overhead
+        if (swayAway || topCubes.length === 0) {
+          b.isPerched = false;
+          b.toCube = null;
+          b.flightT = 0;
+          const a = tSec * 1.25 + bi * 2.1;
+          const tx = cx + Math.cos(a) * (G * 0.44);
+          const ty = cx + Math.sin(a) * (G * 0.36);
+          const tz = 2.35 + Math.sin(tSec * 2.8 + bi) * 0.25;
+          const targetH = Math.atan2(ty - b.wy, tx - b.wx);
+          const dH = ((targetH - b.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+          b.heading += dH * Math.min(1, dtSec * 6.5);
+          b.wx += (tx - b.wx) * Math.min(1, dtSec * 3.2);
+          b.wy += (ty - b.wy) * Math.min(1, dtSec * 3.2);
+          b.wz += (tz - b.wz) * Math.min(1, dtSec * 3.0);
+          b.fromX = b.wx;
+          b.fromY = b.wy;
+          b.fromZ = b.wz;
+          continue;
+        }
+
+        if (!b.toCube || b.toCube.swayFalling || b.toCube.swayFallen) {
+          const nextCube = topCubes[Math.floor(Math.random() * topCubes.length)];
+          b.fromX = b.wx;
+          b.fromY = b.wy;
+          b.fromZ = b.wz;
+          b.toCube = nextCube;
+          b.flightT = 0;
+          b.isPerched = false;
+        }
+
         const crateBounce = b.toCube
           ? computeCubeBounceZ(b.toCube, state.activeLevelId, tSec, motionAmp)
           : 0;
 
         if (b.flightT < 1) {
           b.isPerched = false;
-          b.flightT = Math.min(1, b.flightT + dtSec * 1.4);
+          b.flightT = Math.min(1, b.flightT + dtSec * 1.35);
           const u = b.flightT;
-          const ease = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+          const ease = u * u * (3 - 2 * u);
           const tx = b.toCube ? b.toCube.wx : cx;
           const ty = b.toCube ? b.toCube.wy : cx;
-          const tz = (b.toCube ? b.toCube.z + 1.04 : 1.5) + crateBounce;
+          const tz = (b.toCube ? b.toCube.z + 1.04 + swayZ : 1.5) + crateBounce;
+          if (b.toCube) {
+            const targetH = Math.atan2(ty - b.fromY, tx - b.fromX);
+            const dH = ((targetH - b.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+            b.heading += dH * Math.min(1, dtSec * 7.5);
+          }
           b.wx = b.fromX + (tx - b.fromX) * ease;
           b.wy = b.fromY + (ty - b.fromY) * ease;
-          b.wz = b.fromZ + (tz - b.fromZ) * ease + Math.sin(u * Math.PI) * 1.15;
+          b.wz = b.fromZ + (tz - b.fromZ) * ease + Math.sin(u * Math.PI) * 0.95;
           if (b.flightT >= 1) {
             b.isPerched = true;
             b.perchUntilSec = tSec + 0.85 + Math.random() * 0.75;
@@ -1175,7 +1521,7 @@
           if (b.toCube) {
             b.wx = b.toCube.wx;
             b.wy = b.toCube.wy;
-            b.wz = b.toCube.z + 1.04 + crateBounce;
+            b.wz = b.toCube.z + 1.04 + swayZ + crateBounce;
           }
           if (tSec >= b.perchUntilSec && topCubes.length > 1) {
             const choices = topCubes.filter((c) => c !== b.toCube);
@@ -1346,8 +1692,72 @@
     }
   }
 
-  function updateShipSplashes(dtSec, tSec) {
+  function shipLocalToWorld(lx, ly, lz, waterLocked) {
+    const sh = state.ship;
+    const mid = (state.gridSize - 1) * 0.5;
+    const du = lx - mid;
+    const dv = ly - mid;
+    const cosH = Math.cos(sh.heading);
+    const sinH = Math.sin(sh.heading);
+    const shipX = sh.s * Math.cos(sh.chanAng);
+    const shipY = sh.s * Math.sin(sh.chanAng);
+    return {
+      wx: shipX + du * cosH - dv * sinH,
+      wy: shipY + du * sinH + dv * cosH,
+      wz: waterLocked ? lz : lz + sh.heaveZ + dv * sh.roll3D + du * sh.pitch3D,
+    };
+  }
+
+  function updateShipVoyageAndSplashes(dtSec, tSec, motionAmp) {
     const G = state.gridSize;
+    const sh = state.ship;
+
+    if (state.phase === 'playing') {
+      if (sh.inPause) {
+        sh.pauseTimer += dtSec;
+        if (sh.pauseTimer >= sh.pauseDuration) {
+          sh.dir = -sh.dir;
+          sh.u = 0;
+          sh.inPause = false;
+          sh.pauseTimer = 0;
+          state.splashes = [];
+          state.splashRipples = [];
+        }
+      } else {
+        sh.u = Math.min(1, sh.u + dtSec / Math.max(2.5, sh.passDuration));
+        sh.s =
+          sh.dir > 0
+            ? -sh.travelHalf + 2 * sh.travelHalf * sh.u
+            : sh.travelHalf - 2 * sh.travelHalf * sh.u;
+        if (sh.u >= 1) {
+          sh.inPause = true;
+          sh.pauseTimer = 0;
+        }
+      }
+    } else if (state.phase === 'reveal') {
+      // Smoothly bring the boat into center frame (keeping its current heading/flip) for the 1..N count reveal!
+      sh.inPause = false;
+      sh.s *= Math.pow(0.0008, dtSec);
+      sh.u =
+        sh.dir > 0
+          ? (sh.s + sh.travelHalf) / Math.max(0.01, 2 * sh.travelHalf)
+          : (sh.travelHalf - sh.s) / Math.max(0.01, 2 * sh.travelHalf);
+    }
+
+    sh.heading = sh.dir > 0 ? sh.chanAng : sh.chanAng + Math.PI;
+    sh.heaveZ = Math.sin(tSec * 2.15) * 0.08 * motionAmp;
+    sh.roll3D = Math.sin(tSec * 1.75) * 0.055 * motionAmp;
+    sh.pitch3D = Math.cos(tSec * 1.95) * 0.036 * motionAmp;
+
+    for (let i = 0; i < state.cubes.length; i++) {
+      const c = state.cubes[i];
+      const p = shipLocalToWorld(c.x, c.y, c.z, false);
+      c.wx = p.wx;
+      c.wy = p.wy;
+      c.wz = p.wz;
+      c.shipYaw = sh.heading;
+    }
+
     const cy = (G - 1) / 2;
     const xStern = -0.95;
     const xShoulder = G - 0.05;
@@ -1370,13 +1780,13 @@
       return rp.life < rp.maxLife;
     });
 
-    if (tSec < state.nextSplashAtSec) return;
-    state.nextSplashAtSec = tSec + 0.09 + Math.random() * 0.09;
+    if (sh.inPause || tSec < state.nextSplashAtSec) return;
+    state.nextSplashAtSec = tSec + 0.08 + Math.random() * 0.08;
 
     const swellBoost = Math.max(0, Math.sin(tSec * 1.85));
     const count = swellBoost > 0.55 ? 6 : 3;
     const side = Math.random() < 0.5 ? -1 : 1;
-    const atBow = Math.random() < 0.62;
+    const atBow = Math.random() < 0.65;
 
     let baseX, baseY, outX, outY;
     if (atBow) {
@@ -1384,31 +1794,38 @@
       baseX = xShoulder + (xBow - xShoulder) * u;
       const halfBeam = ((yStar - yPort) * 0.5) * (1 - u);
       baseY = cy + side * (halfBeam + 0.06);
-      outX = 0.35;
+      outX = 0.45;
       outY = side * 0.95;
     } else {
       baseX = xStern + 0.25 + Math.random() * (xShoulder - xStern - 0.3);
       baseY = side < 0 ? yPort - 0.06 : yStar + 0.06;
-      outX = -0.35;
+      outX = -0.45;
       outY = side * 1.0;
     }
 
+    const spawnW = shipLocalToWorld(baseX, baseY, -0.38, true);
+    const cosH = Math.cos(sh.heading);
+    const sinH = Math.sin(sh.heading);
+    const worldOutX = outX * cosH - outY * sinH;
+    const worldOutY = outX * sinH + outY * cosH;
+
     state.splashRipples.push({
-      wx: baseX,
-      wy: baseY,
+      wx: spawnW.wx,
+      wy: spawnW.wy,
       radius: 0.16,
       life: 0,
-      maxLife: 0.65,
+      maxLife: 0.68,
     });
 
     for (let i = 0; i < count; i++) {
-      const spread = (Math.random() - 0.5) * 0.7;
+      const spreadX = (Math.random() - 0.5) * 0.65;
+      const spreadY = (Math.random() - 0.5) * 0.65;
       state.splashes.push({
-        wx: baseX + (Math.random() - 0.5) * 0.22,
-        wy: baseY + (Math.random() - 0.5) * 0.22,
+        wx: spawnW.wx + (Math.random() - 0.5) * 0.2,
+        wy: spawnW.wy + (Math.random() - 0.5) * 0.2,
         wz: -0.34 + Math.random() * 0.12,
-        vx: outX * (0.6 + Math.random() * 0.9) + spread,
-        vy: outY * (0.7 + Math.random() * 1.1) + spread * 0.5,
+        vx: worldOutX * (0.65 + Math.random() * 0.9) + spreadX,
+        vy: worldOutY * (0.7 + Math.random() * 1.1) + spreadY * 0.5,
         vz: 1.75 + Math.random() * 1.45 + swellBoost * 0.95,
         radius: 0.07 + Math.random() * 0.075,
         life: 0,
@@ -1480,6 +1897,365 @@
       conv.beltScroll += dtSec * conv.beltSpeed * 0.25;
       for (const c of state.cubes) {
         c.visibleOnBelt = false;
+      }
+    }
+  }
+
+  function updateSwayPlatform(dtSec, tSec) {
+    const sw = state.sway;
+    if (!sw) return;
+
+    if (state.phase === 'reveal') {
+      if (
+        sw.phase !== 'swinging' ||
+        sw.platformZ !== 0 ||
+        state.cubes.some((c) => c.swayFalling || c.swayFallen)
+      ) {
+        sw.phase = 'swinging';
+        sw.platformZ = 0;
+        sw.phaseT = 0;
+        for (const c of state.cubes) {
+          c.wx = c.x;
+          c.wy = c.y;
+          c.wz = c.z;
+          c.swayFalling = false;
+          c.swayFallen = false;
+          c.onSurface = true;
+          c.slideSpeed = 0;
+          c.fallYaw = 0;
+        }
+      }
+      return;
+    }
+
+    if (state.phase !== 'playing') return;
+
+    // Integrate pendulum swing & gentle 3D yaw twist continuously across all phases (zero phase snaps)
+    sw.swingPhase = (sw.swingPhase || 0) + dtSec * 2.32;
+    sw.yawPhase = (sw.yawPhase || 0) + dtSec * 1.12;
+
+    const G = state.gridSize;
+    const minC = -0.65;
+    const maxC = G - 0.35;
+    const fallCutZ = (sw.lowerTargetZ || -13.5) - 2.0;
+
+    // Advance sliding & tumbling boxes with pallet/stack surface support before edge tip-off
+    for (const c of state.cubes) {
+      if (!c.swayFalling) continue;
+
+      if (c.onSurface) {
+        c.slideSpeed = Math.min(4.2, (c.slideSpeed || 0.55) + 8.8 * dtSec);
+        c.fallVX = c.outX * c.slideSpeed;
+        c.fallVY = c.outY * c.slideSpeed;
+      }
+
+      c.wx += c.fallVX * dtSec;
+      c.wy += c.fallVY * dtSec;
+
+      const inPallet =
+        c.wx >= minC - 0.16 &&
+        c.wx <= maxC + 0.16 &&
+        c.wy >= minC - 0.16 &&
+        c.wy <= maxC + 0.16;
+
+      let supportZ = -Infinity;
+      if (inPallet) {
+        supportZ = sw.platformZ;
+        for (const other of state.cubes) {
+          if (other === c || other.swayFalling || other.swayFallen) continue;
+          const topOther = sw.platformZ + other.z + 1;
+          if (
+            topOther <= c.wz + 0.16 &&
+            Math.abs(c.wx - other.x) < 0.72 &&
+            Math.abs(c.wy - other.y) < 0.72
+          ) {
+            if (topOther > supportZ) supportZ = topOther;
+          }
+        }
+      }
+
+      if (c.onSurface && c.wz <= supportZ + 0.05) {
+        c.wz = supportZ;
+        c.fallVZ = 0;
+      } else {
+        c.onSurface = false;
+        c.fallVZ -= 16.5 * dtSec;
+        c.wz += c.fallVZ * dtSec;
+        c.fallYaw = (c.fallYaw || 0) + c.fallSpin * dtSec;
+        if (supportZ > -100 && c.wz < supportZ && c.wz > supportZ - 0.45 && c.fallVZ < 0) {
+          c.wz = supportZ;
+          c.fallVZ = 0;
+          c.onSurface = true;
+        }
+      }
+
+      if (c.wz < fallCutZ) {
+        c.swayFalling = false;
+        c.swayFallen = true;
+      }
+    }
+
+    if (sw.phase === 'swinging') {
+      sw.swingAmp = 1;
+      const sPend = Math.sin(sw.swingPhase);
+      const vPend = Math.cos(sw.swingPhase);
+      const dirSign = sPend >= 0 ? 1 : -1; // +1 = swung & tilted right, -1 = swung & tilted left
+      const allowNewDrops = tSec < sw.swingStopAtSec - 0.95;
+      const sideReady =
+        sw.lastDropSide === 0 ||
+        dirSign !== sw.lastDropSide ||
+        tSec >= sw.nextDropAtSec + 1.1;
+
+      if (
+        allowNewDrops &&
+        tSec >= sw.nextDropAtSec &&
+        sw.droppedCount < sw.dropQuota &&
+        Math.abs(sPend) >= 0.64 &&
+        sPend * vPend >= -0.42 &&
+        sideReady
+      ) {
+        const liveYaw = BASE_YAW + Math.sin(sw.yawPhase) * 0.28 * sw.swingAmp;
+        const cosYaw = Math.cos(liveYaw);
+        const sinYaw = Math.sin(liveYaw);
+
+        // Downhill direction in world XY aligned with screen horizontal swing/tilt (±rx) + subtle front bias (+ry)
+        const rawX = dirSign * cosYaw + 0.22 * sinYaw;
+        const rawY = -dirSign * sinYaw + 0.22 * cosYaw;
+        const norm = Math.hypot(rawX, rawY) || 1;
+        const uDownX = rawX / norm;
+        const uDownY = rawY / norm;
+
+        const onPalletList = state.cubes.filter((c) => !c.swayFalling && !c.swayFallen);
+        const onPalletSet = new Set(onPalletList.map((c) => `${c.x},${c.y},${c.z}`));
+        const cx = (G - 1) / 2;
+        const cy = (G - 1) / 2;
+
+        // Only top boxes with an unblocked downhill path can slide off in the swing direction
+        const unblocked = onPalletList.filter((c) => {
+          if (onPalletSet.has(`${c.x},${c.y},${c.z + 1}`)) return false;
+          for (const other of onPalletList) {
+            if (other === c || other.z < c.z) continue;
+            const dx = other.x - c.x;
+            const dy = other.y - c.y;
+            if (Math.hypot(dx, dy) > 1.55) continue;
+            const fwd = dx * uDownX + dy * uDownY;
+            const lat = Math.abs(-dx * uDownY + dy * uDownX);
+            if (fwd > 0.22 && lat < 0.86) return false;
+          }
+          return true;
+        });
+
+        if (unblocked.length > 0) {
+          let victim = unblocked[0];
+          let bestScore = -Infinity;
+          for (const c of unblocked) {
+            const projDown = (c.x - cx) * uDownX + (c.y - cy) * uDownY;
+            const score = projDown * 2.1 + c.z * 1.05 + Math.random() * 0.18;
+            if (score > bestScore) {
+              bestScore = score;
+              victim = c;
+            }
+          }
+
+          victim.swayFalling = true;
+          victim.onSurface = true;
+          victim.slideSpeed = 0.55;
+          victim.outX = uDownX;
+          victim.outY = uDownY;
+          victim.wx = victim.x;
+          victim.wy = victim.y;
+          victim.wz = victim.z + sw.platformZ;
+          victim.fallVX = uDownX * 0.55;
+          victim.fallVY = uDownY * 0.55;
+          victim.fallVZ = 0;
+          victim.fallYaw = 0;
+          victim.fallSpin = dirSign * (2.6 + Math.random() * 1.0);
+          sw.lastDropSide = dirSign;
+          sw.droppedCount += 1;
+          sw.nextDropAtSec = tSec + 0.82;
+        }
+      }
+
+      const activeHighFall = state.cubes.some((c) => c.swayFalling && c.wz > -4.2);
+      if (
+        (sw.droppedCount >= sw.dropQuota || tSec >= sw.swingStopAtSec) &&
+        !activeHighFall
+      ) {
+        sw.phase = 'lowering';
+        sw.phaseT = 0;
+        sw.ampAtPhaseStart = sw.swingAmp;
+        sw.activeLowerZ = sw.lowerTargetZ;
+      }
+    } else if (sw.phase === 'lowering') {
+      const targetZ = sw.activeLowerZ || sw.lowerTargetZ;
+      sw.phaseT = Math.min(1, sw.phaseT + dtSec / 1.2);
+      const u = sw.phaseT;
+      const s = u * u * u * (u * (u * 6 - 15) + 10);
+      sw.platformZ = targetZ * s;
+      sw.swingAmp = sw.ampAtPhaseStart + (0.14 - sw.ampAtPhaseStart) * s;
+
+      if (sw.phaseT >= 1 && !state.cubes.some((c) => c.swayFalling)) {
+        for (const c of state.cubes) {
+          c.wx = c.x;
+          c.wy = c.y;
+          c.wz = c.z;
+          c.swayFalling = false;
+          c.swayFallen = false;
+          c.onSurface = true;
+          c.slideSpeed = 0;
+          c.fallYaw = 0;
+          c.fallVX = 0;
+          c.fallVY = 0;
+          c.fallVZ = 0;
+        }
+        sw.phase = 'raising';
+        sw.phaseT = 0;
+        sw.ampAtPhaseStart = sw.swingAmp;
+      }
+    } else if (sw.phase === 'raising') {
+      const targetZ = sw.activeLowerZ || sw.lowerTargetZ;
+      sw.phaseT = Math.min(1, sw.phaseT + dtSec / 1.3);
+      const u = sw.phaseT;
+      const s = u * u * u * (u * (u * 6 - 15) + 10);
+      sw.platformZ = targetZ * (1 - s);
+      sw.swingAmp = sw.ampAtPhaseStart + (1.0 - sw.ampAtPhaseStart) * s;
+
+      if (sw.phaseT >= 1) {
+        sw.platformZ = 0;
+        sw.swingAmp = 1;
+        sw.phase = 'swinging';
+        sw.phaseT = 0;
+        sw.lastDropSide = 0;
+        sw.droppedCount = 0;
+        sw.nextDropAtSec = tSec + 1.55;
+        sw.swingStopAtSec = tSec + 7.2;
+      }
+    }
+  }
+
+  function triggerTruckLateralSlide(deltaY) {
+    const tr = state.truck;
+    if (!tr) return;
+    const G = state.gridSize;
+    tr.columnSlides = [];
+
+    for (let rowX = 0; rowX < G; rowX++) {
+      const colMap = new Map();
+      for (const c of state.cubes) {
+        if (c.x !== rowX) continue;
+        if (!colMap.has(c.y)) {
+          colMap.set(c.y, { y: c.y, curWY: c.wy, cubes: [] });
+        }
+        colMap.get(c.y).cubes.push(c);
+      }
+
+      const rowCols = Array.from(colMap.values()).sort((a, b) =>
+        deltaY > 0 ? b.y - a.y : a.y - b.y
+      );
+      const occupied = new Set(rowCols.map((col) => col.y));
+
+      for (const col of rowCols) {
+        const targetY = col.y + deltaY;
+        if (targetY >= 0 && targetY < G && !occupied.has(targetY)) {
+          occupied.delete(col.y);
+          col.cubes.forEach((c) => {
+            c.y = targetY;
+          });
+          occupied.add(targetY);
+          tr.columnSlides.push({
+            cubes: col.cubes,
+            fromY: col.curWY,
+            toY: targetY,
+            t: 0,
+          });
+        } else {
+          tr.columnSlides.push({
+            cubes: col.cubes,
+            fromY: col.curWY + deltaY * 0.14,
+            toY: col.y,
+            t: 0,
+          });
+        }
+      }
+    }
+  }
+
+  function updateTruckTurns(dtSec) {
+    const tr = state.truck;
+    if (!tr) return;
+
+    // Advance lateral cargo slides smoothly (with subtle upper-box inertia sway on 2-high & 3-high stacks)
+    if (tr.columnSlides && tr.columnSlides.length > 0) {
+      const rate = state.phase === 'reveal' ? 6.5 : 2.7;
+      tr.columnSlides = tr.columnSlides.filter((sl) => {
+        sl.t = Math.min(1, sl.t + dtSec * rate);
+        const e = 1 - Math.pow(1 - sl.t, 3);
+        const wy = sl.fromY + (sl.toY - sl.fromY) * e;
+        const swayWave = Math.sin(sl.t * Math.PI) * (sl.toY - sl.fromY) * 0.045;
+        sl.cubes.forEach((c) => {
+          c.wx = c.x;
+          c.wy = sl.t >= 1 ? sl.toY : wy - swayWave * c.z;
+        });
+        return sl.t < 1;
+      });
+    }
+
+    if (state.phase === 'reveal') {
+      tr.phase = 'cruise';
+      tr.steerAngle *= Math.pow(0.02, dtSec);
+      tr.bodyRoll3D *= Math.pow(0.02, dtSec);
+      return;
+    }
+
+    if (state.phase !== 'playing') return;
+
+    tr.phaseTimer += dtSec;
+
+    if (tr.phase === 'cruise') {
+      tr.steerAngle *= Math.pow(0.06, dtSec);
+      tr.bodyRoll3D *= Math.pow(0.06, dtSec);
+      if (tr.phaseTimer >= 1.15) {
+        const nextSide = tr.autoSeq[tr.autoIdx % tr.autoSeq.length];
+        tr.autoIdx += 1;
+        tr.turnSide = nextSide;
+        tr.phase = 'signal';
+        tr.phaseTimer = 0;
+        tr.slidThisTurn = false;
+        tr.startYaw = tr.yaw;
+        tr.targetYaw = tr.startYaw + (nextSide === 'right' ? Math.PI * 0.5 : -Math.PI * 0.5);
+      }
+    } else if (tr.phase === 'signal') {
+      tr.steerAngle *= Math.pow(0.12, dtSec);
+      tr.bodyRoll3D *= Math.pow(0.12, dtSec);
+      if (tr.phaseTimer >= 1.15) {
+        tr.phase = 'turning';
+        tr.phaseTimer = 0;
+        tr.startYaw = tr.yaw;
+        tr.targetYaw =
+          tr.startYaw + (tr.turnSide === 'right' ? Math.PI * 0.5 : -Math.PI * 0.5);
+      }
+    } else if (tr.phase === 'turning') {
+      const dur = 1.28;
+      const u = Math.min(1, tr.phaseTimer / dur);
+      const ease = u * u * u * (u * (u * 6 - 15) + 10);
+      tr.yaw = tr.startYaw + (tr.targetYaw - tr.startYaw) * ease;
+
+      const arc = Math.sin(u * Math.PI);
+      // Front (-X) of tire steers toward -Y (steer > 0) on right turn, toward +Y (steer < 0) on left turn
+      tr.steerAngle = (tr.turnSide === 'right' ? 1 : -1) * 0.52 * arc;
+      // Centrifugal 3D roll around truck X-axis leans outward away from turn side
+      tr.bodyRoll3D = (tr.turnSide === 'right' ? -1 : 1) * 0.055 * arc;
+
+      if (!tr.slidThisTurn && u >= 0.34) {
+        tr.slidThisTurn = true;
+        // Right turn (-Y) flings cargo outward toward left wall (+Y, +1); Left turn (+Y) flings toward right wall (-Y, -1)
+        triggerTruckLateralSlide(tr.turnSide === 'right' ? 1 : -1);
+      }
+
+      if (u >= 1) {
+        tr.yaw = tr.targetYaw;
+        tr.phase = 'cruise';
+        tr.phaseTimer = 0;
       }
     }
   }
@@ -1574,13 +2350,10 @@
 
   // DOM References
   const dom = {
+    centerStage: document.getElementById('center-stage'),
     canvas: document.getElementById('cube-canvas'),
     centerFlip: document.getElementById('center-flip'),
     centerFlipIcon: document.getElementById('center-flip-icon'),
-    p1StageHud: document.getElementById('p1-stage-hud'),
-    p2StageHud: document.getElementById('p2-stage-hud'),
-    p1StageNum: document.getElementById('p1-stage-num'),
-    p2StageNum: document.getElementById('p2-stage-num'),
 
     startOverlay: document.getElementById('start-overlay'),
     startCard: document.getElementById('start-card'),
@@ -1603,10 +2376,10 @@
     p1Flip: document.getElementById('p1-flip'),
     p2Flip: document.getElementById('p2-flip'),
 
-    p1Penalty: document.getElementById('p1-penalty'),
-    p2Penalty: document.getElementById('p2-penalty'),
-    p1PenaltyTimer: document.getElementById('p1-penalty-timer'),
-    p2PenaltyTimer: document.getElementById('p2-penalty-timer'),
+    p1Verdict: document.getElementById('p1-verdict'),
+    p2Verdict: document.getElementById('p2-verdict'),
+    p1VerdictStamp: document.getElementById('p1-verdict-stamp'),
+    p2VerdictStamp: document.getElementById('p2-verdict-stamp'),
 
     p1Click: document.getElementById('p1-clicker'),
     p1Minus: document.getElementById('p1-minus'),
@@ -1638,13 +2411,6 @@
     return '';
   }
 
-  function popStageNumber(playerNum) {
-    const el = playerNum === 1 ? dom.p1StageNum : dom.p2StageNum;
-    el.classList.add('pop');
-    clearTimeout(el._popTimer);
-    el._popTimer = setTimeout(() => el.classList.remove('pop'), 110);
-  }
-
   function syncOdometerDrums(countVal, tensEl, onesEl, tensSlotEl) {
     if (!tensEl || !onesEl) return;
     const clamped = Math.max(0, Math.min(99, countVal));
@@ -1668,11 +2434,9 @@
     const c = String(n);
     if (playerNum === 1) {
       if (dom.p1Count.textContent !== c) dom.p1Count.textContent = c;
-      if (dom.p1StageNum.textContent !== c) dom.p1StageNum.textContent = c;
       syncOdometerDrums(n, dom.p1OdoTens, dom.p1OdoOnes, dom.p1OdoTensSlot);
     } else {
       if (dom.p2Count.textContent !== c) dom.p2Count.textContent = c;
-      if (dom.p2StageNum.textContent !== c) dom.p2StageNum.textContent = c;
       syncOdometerDrums(n, dom.p2OdoTens, dom.p2OdoOnes, dom.p2OdoTensSlot);
     }
   }
@@ -1682,19 +2446,15 @@
     syncSinglePlayerCount(2);
 
     dom.p1Zone.classList.toggle('flipped', state.players[1].flipped);
-    dom.p1StageHud.classList.toggle('flipped', state.players[1].flipped);
-
     dom.p2Zone.classList.toggle('flipped', state.players[2].flipped);
-    dom.p2StageHud.classList.toggle('flipped', state.players[2].flipped);
 
     const deg = state.centerRotStep * 90;
     dom.centerFlipIcon.style.transform = `rotate(${deg}deg)`;
     dom.startCard.style.transform = `rotate(${deg}deg)`;
   }
 
-  function setPlayerControlsState(playerNum, { disabled, grayedOut, won }) {
+  function setPlayerControlsState(playerNum, { disabled, grayedOut }) {
     const zone = playerNum === 1 ? dom.p1Zone : dom.p2Zone;
-    const hud = playerNum === 1 ? dom.p1StageHud : dom.p2StageHud;
     const buttons =
       playerNum === 1
         ? [dom.p1Click, dom.p1Minus, dom.p1Reset, dom.p1Lock]
@@ -1702,8 +2462,6 @@
 
     zone.classList.toggle('reveal-locked', Boolean(disabled));
     zone.classList.toggle('grayed-out', Boolean(grayedOut));
-    hud.classList.toggle('hud-grayed', Boolean(grayedOut));
-    hud.classList.toggle('hud-winner', Boolean(won));
 
     buttons.forEach((btn) => {
       btn.classList.remove('pressed');
@@ -1711,7 +2469,46 @@
     });
   }
 
+  function clearPendingRevealTimer() {
+    if (state.revealTimerId) {
+      clearTimeout(state.revealTimerId);
+      state.revealTimerId = null;
+    }
+  }
+
+  function showGameOverScreen() {
+    clearPendingRevealTimer();
+    state.phase = 'gameover';
+    clearVerdictStamp(1);
+    clearVerdictStamp(2);
+    setPlayerControlsState(1, { disabled: false, grayedOut: false, won: false });
+    setPlayerControlsState(2, { disabled: false, grayedOut: false, won: false });
+    const s1 = state.players[1].score;
+    const s2 = state.players[2].score;
+    const outcome = s1 > s2 ? 'P1 Wins!' : s2 > s1 ? 'P2 Wins!' : 'Tie Game!';
+    dom.startHeading.textContent = `${outcome} (${s1}–${s2})`;
+    dom.startHeading.hidden = false;
+    dom.startOverlay.hidden = false;
+  }
+
+  function skipCurrentLevel() {
+    if (state.phase !== 'playing' && state.phase !== 'reveal') return;
+    clearPendingRevealTimer();
+    const currentLevelIdx = Math.max(0, Math.floor((state.round - 1) / ROUNDS_PER_LEVEL));
+    const nextLevelStartRound = (currentLevelIdx + 1) * ROUNDS_PER_LEVEL + 1;
+    playClickTone(1, 10, false);
+    pulseHaptic(15);
+
+    if (nextLevelStartRound > state.totalRounds) {
+      showGameOverScreen();
+    } else {
+      state.round = nextLevelStartRound - 1;
+      nextRound();
+    }
+  }
+
   function startMatchWithDifficulty(diffKey) {
+    clearPendingRevealTimer();
     state.difficulty = diffKey;
     state.players[1].score = 0;
     state.players[2].score = 0;
@@ -1721,7 +2518,38 @@
     nextRound();
   }
 
+  function applyVerdictStamp(playerNum, kind) {
+    const layer = playerNum === 1 ? dom.p1Verdict : dom.p2Verdict;
+    const stamp = playerNum === 1 ? dom.p1VerdictStamp : dom.p2VerdictStamp;
+    if (!layer || !stamp) return;
+
+    // Slight randomized position and diagonal tilt across the player's personal UI
+    const offsetX = ((Math.random() * 2 - 1) * 32).toFixed(1);
+    const offsetY = ((Math.random() * 2 - 1) * 14 + 3).toFixed(1);
+    const sign = Math.random() < 0.5 ? -1 : 1;
+    const angle = (sign * (3.5 + Math.random() * 13.5)).toFixed(1);
+
+    stamp.textContent = kind === 'approved' ? 'APPROVED' : 'REJECTED';
+    stamp.style.setProperty('--stamp-x', `${offsetX}px`);
+    stamp.style.setProperty('--stamp-y', `${offsetY}px`);
+    stamp.style.setProperty('--stamp-rot', `${angle}deg`);
+
+    stamp.className = `verdict-stamp ${kind === 'approved' ? 'is-approved' : 'is-rejected'}`;
+    layer.hidden = false;
+    stamp.classList.remove('slamming');
+    void stamp.offsetWidth;
+    stamp.classList.add('slamming');
+  }
+
+  function clearVerdictStamp(playerNum) {
+    const layer = playerNum === 1 ? dom.p1Verdict : dom.p2Verdict;
+    const zone = playerNum === 1 ? dom.p1Zone : dom.p2Zone;
+    if (layer) layer.hidden = true;
+    if (zone) zone.classList.remove('is-frozen');
+  }
+
   function nextRound() {
+    clearPendingRevealTimer();
     state.round += 1;
     state.phase = 'playing';
     state.players[1].count = 0;
@@ -1734,13 +2562,12 @@
 
     dom.p1Zone.classList.remove('winner-flash');
     dom.p2Zone.classList.remove('winner-flash');
-    const label = defaultStatusText();
-    dom.p1Status.textContent = label;
-    dom.p2Status.textContent = label;
+    dom.p1Status.textContent = '';
+    dom.p2Status.textContent = '';
     dom.p1Status.className = 'player-status';
     dom.p2Status.className = 'player-status';
-    dom.p1Penalty.hidden = true;
-    dom.p2Penalty.hidden = true;
+    clearVerdictStamp(1);
+    clearVerdictStamp(2);
 
     const levelId = resolveLevelForRound(state.round);
     state.activeLevelId = levelId;
@@ -1782,42 +2609,46 @@
       playClickTone(playerNum, player.count, delta < 0 || resetToZero);
       pulseHaptic(10);
       syncSinglePlayerCount(playerNum);
-      popStageNumber(playerNum);
     }
   }
 
   function lockInGuess(playerNum) {
-    if (state.phase !== 'playing') return;
+    if (state.phase === 'reveal') return;
+    if (state.phase !== 'playing') {
+      playStampPressSound();
+      pulseHaptic(12);
+      return;
+    }
     const now = performance.now();
     if (isPlayerPenalized(playerNum, now)) return;
 
+    playStampPressSound();
     const player = state.players[playerNum];
     if (player.count === state.targetCount) {
       finishRound(playerNum);
     } else {
       player.penaltyUntilMs = now + 2500;
-      const diff = player.count - state.targetCount;
-      const hint = diff > 0 ? `${player.count} is too high!` : `${player.count} is too low!`;
-      const statusEl = playerNum === 1 ? dom.p1Status : dom.p2Status;
       const zoneEl = playerNum === 1 ? dom.p1Zone : dom.p2Zone;
-      statusEl.textContent = hint;
-      statusEl.className = 'player-status penalty';
-      zoneEl.classList.remove('shake');
-      void zoneEl.offsetWidth;
-      zoneEl.classList.add('shake');
+      const btns =
+        playerNum === 1
+          ? [dom.p1Click, dom.p1Minus, dom.p1Reset, dom.p1Lock]
+          : [dom.p2Click, dom.p2Minus, dom.p2Reset, dom.p2Lock];
+      btns.forEach((b) => b.classList.remove('pressed'));
+      zoneEl.classList.add('is-frozen');
+      applyVerdictStamp(playerNum, 'rejected');
       playResultChime(false);
       pulseHaptic([30, 40, 30]);
     }
   }
 
   function finishRound(winnerNum) {
+    clearPendingRevealTimer();
     state.phase = 'reveal';
     state.revealStartMs = performance.now();
 
-    dom.p1Penalty.hidden = true;
-    dom.p2Penalty.hidden = true;
+    clearVerdictStamp(1);
+    clearVerdictStamp(2);
 
-    const cleanLabel = defaultStatusText();
     [1, 2].forEach((p) => {
       const won = p === winnerNum;
       setPlayerControlsState(p, { disabled: true, grayedOut: !won, won });
@@ -1826,8 +2657,9 @@
       if (won) {
         state.players[p].score += 1;
         zone.classList.add('winner-flash');
+        applyVerdictStamp(p, 'approved');
       }
-      status.textContent = cleanLabel;
+      status.textContent = '';
       status.className = 'player-status';
     });
 
@@ -1840,25 +2672,18 @@
         ? state.conveyor.revealDurationMs
         : Math.min(2350, Math.max(1400, state.targetCount * 82 + 650));
 
-    setTimeout(() => {
+    state.revealTimerId = setTimeout(() => {
+      state.revealTimerId = null;
       // Always play ALL levels twice (all 16 rounds) — never stop early!
       if (state.round >= state.totalRounds) {
-        state.phase = 'gameover';
-        setPlayerControlsState(1, { disabled: false, grayedOut: false, won: false });
-        setPlayerControlsState(2, { disabled: false, grayedOut: false, won: false });
-        const s1 = state.players[1].score;
-        const s2 = state.players[2].score;
-        const outcome = s1 > s2 ? 'P1 Wins!' : s2 > s1 ? 'P2 Wins!' : 'Tie Game!';
-        dom.startHeading.textContent = `${outcome} (${s1}–${s2})`;
-        dom.startHeading.hidden = false;
-        dom.startOverlay.hidden = false;
+        showGameOverScreen();
       } else {
         nextRound();
       }
     }, revealDurationMs);
   }
 
-  function drawShipEnvironment(ctx, cam, tSec) {
+  function drawShipEnvironment(ctx, cam, tSec, w, h) {
     const G = state.gridSize;
     const cy = (G - 1) / 2;
     const xStern = -0.95;
@@ -1868,43 +2693,88 @@
     const yStar = G - 0.2;
     const zWater = -0.42;
 
-    // 1. Ocean water backdrop ellipse
-    const seaCenter = projectPoint3D((G - 1) * 0.5 + 0.3, cy, zWater, cam);
-    ctx.beginPath();
-    ctx.ellipse(
-      seaCenter.sx,
-      seaCenter.sy,
-      G * cam.scale * 1.08,
-      Math.max(24, G * cam.scale * 0.56),
-      0,
-      0,
-      Math.PI * 2
-    );
-    ctx.fillStyle = 'rgba(14, 116, 168, 0.16)';
-    ctx.fill();
+    const viewW = w || 420;
+    const viewH = h || 260;
 
-    // 2. Rolling 3D ocean wave crests flowing past the hull
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.34)';
-    ctx.lineWidth = 1.6;
-    const wavePeriod = 2.1;
-    const scroll = (tSec * 1.85) % wavePeriod;
-    for (let k = -2; k <= 5; k++) {
-      const baseWX = k * wavePeriod - scroll;
-      ctx.beginPath();
-      for (let s = 0; s <= 10; s++) {
-        const wy = -2.1 + (s / 10) * (G + 3.2);
-        const crestCurve = Math.sin(s * 0.7 + tSec * 2.1 + k) * 0.18;
-        const crestZ = zWater + Math.sin(tSec * 2.4 + k * 1.3) * 0.05;
-        const pt = projectPoint3D(baseWX + crestCurve, wy, crestZ, cam);
-        if (s === 0) ctx.moveTo(pt.sx, pt.sy);
-        else ctx.lineTo(pt.sx, pt.sy);
-      }
-      ctx.stroke();
+    function shipPt(lx, ly, lz, waterLocked) {
+      const p = shipLocalToWorld(lx, ly, lz, waterLocked);
+      return projectPoint3D(p.wx, p.wy, p.wz, cam);
     }
 
-    // 3. Expanding surface splash foam rings
+    // 1. Stationary Camera Harbor Open-Water Backdrop filling the viewport
+    const seaGrad = ctx.createLinearGradient(0, 0, 0, viewH);
+    seaGrad.addColorStop(0, '#e3f3fc');
+    seaGrad.addColorStop(0.45, '#cae6f7');
+    seaGrad.addColorStop(1, '#b1d8ef');
+    ctx.fillStyle = seaGrad;
+    ctx.fillRect(0, 0, viewW, viewH);
+
+    // Subtle stationary harbor channel depth lane band so stationary camera frame is unmistakable
+    const sh = state.ship;
+    const laneCos = Math.cos(sh.chanAng);
+    const laneSin = Math.sin(sh.chanAng);
+    const halfSpanX = (viewW * 0.5) / Math.max(14, cam.scale) + 3.2;
+    const halfBeamLane = G * 0.5 + 1.15;
+    const lanePoly = [
+      projectPoint3D(
+        -halfSpanX * laneCos + halfBeamLane * laneSin,
+        -halfSpanX * laneSin - halfBeamLane * laneCos,
+        zWater - 0.02,
+        cam
+      ),
+      projectPoint3D(
+        halfSpanX * laneCos + halfBeamLane * laneSin,
+        halfSpanX * laneSin - halfBeamLane * laneCos,
+        zWater - 0.02,
+        cam
+      ),
+      projectPoint3D(
+        halfSpanX * laneCos - halfBeamLane * laneSin,
+        halfSpanX * laneSin + halfBeamLane * laneCos,
+        zWater - 0.02,
+        cam
+      ),
+      projectPoint3D(
+        -halfSpanX * laneCos - halfBeamLane * laneSin,
+        -halfSpanX * laneSin + halfBeamLane * laneCos,
+        zWater - 0.02,
+        cam
+      ),
+    ];
+    ctx.beginPath();
+    lanePoly.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(14, 116, 168, 0.085)';
+    ctx.fill();
+
+    // 2. Stationary-camera 3D harbor wave crests gently undulating across the water
+    const halfSpanY = (viewH * 0.55) / (Math.max(14, cam.scale) * SIN_PITCH) + 2.2;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
+    ctx.lineWidth = 1.4;
+    const rowStep = 1.55;
+    const kMaxX = Math.ceil(halfSpanX / 2.2) + 1;
+    const kMaxY = Math.ceil(halfSpanY / rowStep) + 1;
+    for (let ky = -kMaxY; ky <= kMaxY; ky++) {
+      const baseWY = ky * rowStep;
+      for (let kx = -kMaxX; kx <= kMaxX; kx++) {
+        const drift = Math.sin(tSec * 0.9 + ky * 1.3 + kx * 0.8) * 0.35;
+        const cxWave = kx * 2.2 + (ky % 2 === 0 ? 0 : 1.1) + drift;
+        ctx.beginPath();
+        for (let s = 0; s <= 4; s++) {
+          const u = (s / 4 - 0.5) * 1.15;
+          const wy = baseWY + Math.sin(s * 0.85 + tSec * 2.1 + kx) * 0.1;
+          const wz = zWater + Math.sin(tSec * 2.2 + kx * 1.1 + ky) * 0.03;
+          const pt = projectPoint3D(cxWave + u, wy, wz, cam);
+          if (s === 0) ctx.moveTo(pt.sx, pt.sy);
+          else ctx.lineTo(pt.sx, pt.sy);
+        }
+        ctx.stroke();
+      }
+    }
+
+    // 3. Expanding surface splash foam rings (world-space water coordinates)
     for (const rp of state.splashRipples) {
-      const alpha = Math.max(0, 1 - rp.life / rp.maxLife) * 0.55;
+      const alpha = Math.max(0, 1 - rp.life / rp.maxLife) * 0.6;
       const cPt = projectPoint3D(rp.wx, rp.wy, zWater + 0.03, cam);
       ctx.beginPath();
       ctx.ellipse(
@@ -1916,30 +2786,30 @@
         0,
         Math.PI * 2
       );
-      ctx.strokeStyle = `rgba(224, 247, 255, ${alpha.toFixed(3)})`;
+      ctx.strokeStyle = `rgba(240, 251, 255, ${alpha.toFixed(3)})`;
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
 
-    // 4. White V-bow wake & stern propeller foam
+    // 4. White V-bow wake & stern propeller foam trailing behind the moving hull
     ctx.save();
-    ctx.strokeStyle = 'rgba(224, 247, 255, 0.52)';
+    ctx.strokeStyle = 'rgba(245, 252, 255, 0.68)';
     ctx.lineWidth = 2.2;
     ctx.setLineDash([8, 7]);
-    ctx.lineDashOffset = tSec * 36;
-    for (const dir of [-1, 1]) {
-      const w0 = projectPoint3D(xBow + 0.1, cy + dir * 0.08, zWater + 0.03, cam);
-      const w1 = projectPoint3D(
+    ctx.lineDashOffset = -tSec * 36;
+    for (const side of [-1, 1]) {
+      const w0 = shipPt(xBow + 0.08, cy + side * 0.08, zWater + 0.03, true);
+      const w1 = shipPt(
         xShoulder - 0.5,
-        (dir < 0 ? yPort : yStar) + dir * 0.35,
+        (side < 0 ? yPort : yStar) + side * 0.35,
         zWater + 0.03,
-        cam
+        true
       );
-      const w2 = projectPoint3D(
+      const w2 = shipPt(
         xStern - 1.35,
-        (dir < 0 ? yPort : yStar) + dir * 0.95,
+        (side < 0 ? yPort : yStar) + side * 0.95,
         zWater + 0.03,
-        cam
+        true
       );
       ctx.beginPath();
       ctx.moveTo(w0.sx, w0.sy);
@@ -1961,35 +2831,37 @@
     for (let i = 0; i < hullPoly.length; i++) {
       const a = hullPoly[i];
       const b = hullPoly[(i + 1) % hullPoly.length];
-      const nx = b.y - a.y;
-      const ny = -(b.x - a.x);
+      const aDeckW = shipLocalToWorld(a.x, a.y, 0, false);
+      const bDeckW = shipLocalToWorld(b.x, b.y, 0, false);
+      const nx = bDeckW.wy - aDeckW.wy;
+      const ny = -(bDeckW.wx - aDeckW.wx);
       const len = Math.hypot(nx, ny) || 1;
       const vis = (nx / len) * cam.sinYaw + (ny / len) * cam.cosYaw;
 
       // Back gunwale rail (away from viewer) drawn behind cargo
       if (vis <= 0) {
-        const g0 = projectPoint3D(a.x, a.y, 0, cam);
-        const g1 = projectPoint3D(b.x, b.y, 0, cam);
-        const g2 = projectPoint3D(b.x, b.y, 0.24, cam);
-        const g3 = projectPoint3D(a.x, a.y, 0.24, cam);
+        const g0 = projectPoint3D(aDeckW.wx, aDeckW.wy, aDeckW.wz, cam);
+        const g1 = projectPoint3D(bDeckW.wx, bDeckW.wy, bDeckW.wz, cam);
+        const g2 = shipPt(b.x, b.y, 0.24, false);
+        const g3 = shipPt(a.x, a.y, 0.24, false);
         ctx.beginPath();
         ctx.moveTo(g0.sx, g0.sy);
         ctx.lineTo(g1.sx, g1.sy);
         ctx.lineTo(g2.sx, g2.sy);
         ctx.lineTo(g3.sx, g3.sy);
         ctx.closePath();
-        ctx.fillStyle = 'rgba(30, 58, 95, 0.52)';
+        ctx.fillStyle = 'rgba(30, 58, 95, 0.56)';
         ctx.fill();
-        ctx.strokeStyle = 'rgba(15, 35, 62, 0.7)';
+        ctx.strokeStyle = 'rgba(15, 35, 62, 0.75)';
         ctx.lineWidth = 1.4;
         ctx.stroke();
         continue;
       }
 
-      const bA = projectPoint3D(a.x, a.y, zWater, cam);
-      const bB = projectPoint3D(b.x, b.y, zWater, cam);
-      const tB = projectPoint3D(b.x, b.y, 0, cam);
-      const tA = projectPoint3D(a.x, a.y, 0, cam);
+      const bA = shipPt(a.x, a.y, zWater, true);
+      const bB = shipPt(b.x, b.y, zWater, true);
+      const tB = projectPoint3D(bDeckW.wx, bDeckW.wy, bDeckW.wz, cam);
+      const tA = projectPoint3D(aDeckW.wx, aDeckW.wy, aDeckW.wz, cam);
 
       ctx.beginPath();
       ctx.moveTo(tA.sx, tA.sy);
@@ -2003,9 +2875,25 @@
       ctx.lineWidth = 1.4;
       ctx.stroke();
 
+      // Crisp white postal livery stripe along visible broadside hull wall (port on R->L, starboard on L->R!)
+      if (i === 0 || i === 3) {
+        const s0 = shipPt(a.x, a.y, -0.15, false);
+        const s1 = shipPt(b.x, b.y, -0.15, false);
+        const s2 = shipPt(b.x, b.y, -0.22, false);
+        const s3 = shipPt(a.x, a.y, -0.22, false);
+        ctx.beginPath();
+        ctx.moveTo(s0.sx, s0.sy);
+        ctx.lineTo(s1.sx, s1.sy);
+        ctx.lineTo(s2.sx, s2.sy);
+        ctx.lineTo(s3.sx, s3.sy);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.85)';
+        ctx.fill();
+      }
+
       // Red maritime Plimsoll waterline stripe
-      const wA = projectPoint3D(a.x, a.y, zWater + 0.11, cam);
-      const wB = projectPoint3D(b.x, b.y, zWater + 0.11, cam);
+      const wA = shipPt(a.x, a.y, zWater + 0.11, true);
+      const wB = shipPt(b.x, b.y, zWater + 0.11, true);
       ctx.beginPath();
       ctx.moveTo(wA.sx, wA.sy);
       ctx.lineTo(wB.sx, wB.sy);
@@ -2017,43 +2905,67 @@
     }
 
     // 6. Planked wooden cargo deck (z = 0)
-    const deckPts = hullPoly.map((p) => projectPoint3D(p.x, p.y, 0, cam));
+    const deckPts = hullPoly.map((p) => shipPt(p.x, p.y, 0, false));
     ctx.beginPath();
     deckPts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
     ctx.closePath();
-    ctx.fillStyle = 'rgba(166, 122, 74, 0.48)';
+    ctx.fillStyle = 'rgba(180, 134, 82, 0.82)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(42, 72, 110, 0.85)';
+    ctx.strokeStyle = 'rgba(30, 58, 95, 0.9)';
     ctx.lineWidth = 2.0;
     ctx.stroke();
 
-    // Deck plank lines
-    ctx.strokeStyle = 'rgba(92, 62, 32, 0.24)';
+    // Deck plank lines running fore-and-aft along the hull
+    ctx.strokeStyle = 'rgba(92, 62, 32, 0.28)';
     ctx.lineWidth = 1;
     for (let py = yPort + 0.45; py < yStar - 0.15; py += 0.55) {
       const distRatio = Math.min(1, Math.abs(py - cy) / ((yStar - yPort) * 0.5));
       const maxBowX = xBow - distRatio * (xBow - xShoulder);
-      const pStart = projectPoint3D(xStern + 0.08, py, 0.005, cam);
-      const pEnd = projectPoint3D(maxBowX - 0.08, py, 0.005, cam);
+      const pStart = shipPt(xStern + 0.08, py, 0.005, false);
+      const pEnd = shipPt(maxBowX - 0.08, py, 0.005, false);
       ctx.beginPath();
       ctx.moveTo(pStart.sx, pStart.sy);
       ctx.lineTo(pEnd.sx, pEnd.sy);
       ctx.stroke();
     }
 
-    // Raised steel bow forecastle plate
+    // Raised steel bow forecastle plate + short bow postal pennant mast
     const forePts = [
-      projectPoint3D(xShoulder + 0.35, cy - (yStar - yPort) * 0.34, 0.03, cam),
-      projectPoint3D(xBow, cy, 0.06, cam),
-      projectPoint3D(xShoulder + 0.35, cy + (yStar - yPort) * 0.34, 0.03, cam),
+      shipPt(xShoulder + 0.35, cy - (yStar - yPort) * 0.34, 0.03, false),
+      shipPt(xBow, cy, 0.06, false),
+      shipPt(xShoulder + 0.35, cy + (yStar - yPort) * 0.34, 0.03, false),
     ];
     ctx.beginPath();
     forePts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
     ctx.closePath();
-    ctx.fillStyle = 'rgba(51, 82, 118, 0.55)';
+    ctx.fillStyle = 'rgba(51, 82, 118, 0.78)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(22, 43, 70, 0.7)';
+    ctx.strokeStyle = 'rgba(22, 43, 70, 0.82)';
     ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    // Postal bow jackstaff & fluttering crimson pennant streaming aft
+    const mastBase = shipPt(xBow - 0.18, cy, 0.06, false);
+    const mastTop = shipPt(xBow - 0.18, cy, 0.62, false);
+    const flagMid = shipPt(xBow - 0.18, cy, 0.44, false);
+    const flutterY = Math.sin(tSec * 8.5) * 0.12;
+    const flagTip = shipPt(xBow - 0.62, cy + flutterY, 0.53, false);
+    ctx.beginPath();
+    ctx.moveTo(mastBase.sx, mastBase.sy);
+    ctx.lineTo(mastTop.sx, mastTop.sy);
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(mastTop.sx, mastTop.sy);
+    ctx.lineTo(flagTip.sx, flagTip.sy);
+    ctx.lineTo(flagMid.sx, flagMid.sy);
+    ctx.closePath();
+    ctx.fillStyle = '#c8372d';
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 0.8;
     ctx.stroke();
   }
 
@@ -2068,29 +2980,36 @@
       { x: -0.95, y: G - 0.2 },
     ];
 
-    // Low front gunwale lip so boxes sit clearly inside the boat without occluding cubes
+    function shipPt(lx, ly, lz) {
+      const p = shipLocalToWorld(lx, ly, lz, false);
+      return projectPoint3D(p.wx, p.wy, p.wz, cam);
+    }
+
+    // Low front gunwale lip on viewer-facing side (starboard on L->R, port on R->L!)
     for (let i = 0; i < hullPoly.length; i++) {
       const a = hullPoly[i];
       const b = hullPoly[(i + 1) % hullPoly.length];
-      const nx = b.y - a.y;
-      const ny = -(b.x - a.x);
+      const aW = shipLocalToWorld(a.x, a.y, 0, false);
+      const bW = shipLocalToWorld(b.x, b.y, 0, false);
+      const nx = bW.wy - aW.wy;
+      const ny = -(bW.wx - aW.wx);
       const len = Math.hypot(nx, ny) || 1;
       const vis = (nx / len) * cam.sinYaw + (ny / len) * cam.cosYaw;
       if (vis <= 0) continue;
 
-      const g0 = projectPoint3D(a.x, a.y, 0, cam);
-      const g1 = projectPoint3D(b.x, b.y, 0, cam);
-      const g2 = projectPoint3D(b.x, b.y, 0.17, cam);
-      const g3 = projectPoint3D(a.x, a.y, 0.17, cam);
+      const g0 = projectPoint3D(aW.wx, aW.wy, aW.wz, cam);
+      const g1 = projectPoint3D(bW.wx, bW.wy, bW.wz, cam);
+      const g2 = shipPt(b.x, b.y, 0.17);
+      const g3 = shipPt(a.x, a.y, 0.17);
       ctx.beginPath();
       ctx.moveTo(g0.sx, g0.sy);
       ctx.lineTo(g1.sx, g1.sy);
       ctx.lineTo(g2.sx, g2.sy);
       ctx.lineTo(g3.sx, g3.sy);
       ctx.closePath();
-      ctx.fillStyle = 'rgba(30, 58, 95, 0.42)';
+      ctx.fillStyle = 'rgba(30, 58, 95, 0.45)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(241, 245, 249, 0.45)';
+      ctx.strokeStyle = 'rgba(241, 245, 249, 0.55)';
       ctx.lineWidth = 1.2;
       ctx.stroke();
     }
@@ -2532,61 +3451,650 @@
     ctx.restore();
   }
 
-  function drawPostalTruckForeground(ctx, cam) {
+  function recordTruckQuad(ctx, pts, fill, stroke, lineW, occList, occDepth) {
+    if (occList && fill) {
+      occList.push({ pts, depth: occDepth });
+    }
+    fillQuad3D(ctx, pts, fill, stroke, lineW);
+  }
+
+  function drawTruckWheel3D(ctx, wx, wy, wz, steer, isDual, cam) {
+    const r = 0.44;
+    const halfW = isDual ? 0.23 : 0.15;
+    const cs = Math.cos(steer);
+    const ss = Math.sin(steer);
+    const cyMid = cam.rollCenterY !== undefined ? cam.rollCenterY : cam.cy;
+
+    function wPt(lx, ly, lz) {
+      return projectPoint3D(wx + lx * cs - ly * ss, wy + lx * ss + ly * cs, wz + lz, cam);
+    }
+
+    const segs = 12;
+    const outer = [];
+    const inner = [];
+    const outY = wy > cyMid ? halfW : -halfW;
+    const inY = -outY;
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const lx = Math.cos(a) * r;
+      const lz = Math.sin(a) * r;
+      outer.push(wPt(lx, outY, lz));
+      inner.push(wPt(lx, inY, lz));
+    }
+    fillQuad3D(ctx, inner, '#1e293b', '#0f172a', 1);
+    fillQuad3D(ctx, outer, '#0f172a', '#334155', 1.2);
+
+    const hub = wPt(0, outY + (wy > cyMid ? 0.01 : -0.01), 0);
+    ctx.beginPath();
+    ctx.arc(hub.sx, hub.sy, Math.max(2.8, cam.scale * 0.15), 0, Math.PI * 2);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  // Shape 1: Cab-Over Box Moving Truck Cab & "Mom's Attic" Overhang in Postal White + Navy/Crimson Livery
+  function drawPostalCabOverAttic3D(ctx, cam, G, alpha, occluders) {
+    ctx.save();
+    ctx.globalAlpha *= alpha;
+    const recOcc = alpha > 0.8 ? occluders : null;
+
+    const xBulk = -0.82;
+    const xWind = xBulk - 1.02;
+    const xNose = xBulk - 1.68;
+    const xAttic = xBulk - 0.92;
+    const yBoxR = -0.8;
+    const yBoxL = G - 0.2;
+    const yCabR = yBoxR + 0.3;
+    const yCabL = yBoxL - 0.3;
+    const cyMid = (G - 1) * 0.5;
+    const zBot = -0.26;
+    const zHood = 0.54;
+    const zCabRoof = 1.04;
+
+    const cabMidDepth = projectPoint3D((xNose + xBulk) * 0.5, cyMid, 0.4, cam).depth;
+
+    const cabFaces = [
+      {
+        nx: 0,
+        ny: -1,
+        fill: '#ffffff',
+        stroke: '#64748b',
+        pts: [
+          projectPoint3D(xNose, yCabR, zBot, cam),
+          projectPoint3D(xBulk, yCabR, zBot, cam),
+          projectPoint3D(xBulk, yCabR, zCabRoof, cam),
+          projectPoint3D(xWind + 0.24, yCabR, zCabRoof, cam),
+          projectPoint3D(xWind, yCabR, zHood + 0.05, cam),
+          projectPoint3D(xNose, yCabR, zHood, cam),
+        ],
+        navy: [
+          projectPoint3D(xNose, yCabR, 0.25, cam),
+          projectPoint3D(xBulk, yCabR, 0.25, cam),
+          projectPoint3D(xBulk, yCabR, 0.38, cam),
+          projectPoint3D(xNose, yCabR, 0.38, cam),
+        ],
+        red: [
+          projectPoint3D(xNose, yCabR, 0.13, cam),
+          projectPoint3D(xBulk, yCabR, 0.13, cam),
+          projectPoint3D(xBulk, yCabR, 0.21, cam),
+          projectPoint3D(xNose, yCabR, 0.21, cam),
+        ],
+        win: [
+          projectPoint3D(xWind + 0.12, yCabR - 0.01, zHood + 0.08, cam),
+          projectPoint3D(xBulk - 0.14, yCabR - 0.01, zHood + 0.08, cam),
+          projectPoint3D(xBulk - 0.14, yCabR - 0.01, zCabRoof - 0.08, cam),
+          projectPoint3D(xWind + 0.24, yCabR - 0.01, zCabRoof - 0.08, cam),
+        ],
+      },
+      {
+        nx: 0,
+        ny: 1,
+        fill: '#f1f5f9',
+        stroke: '#64748b',
+        pts: [
+          projectPoint3D(xNose, yCabL, zBot, cam),
+          projectPoint3D(xNose, yCabL, zHood, cam),
+          projectPoint3D(xWind, yCabL, zHood + 0.05, cam),
+          projectPoint3D(xWind + 0.24, yCabL, zCabRoof, cam),
+          projectPoint3D(xBulk, yCabL, zCabRoof, cam),
+          projectPoint3D(xBulk, yCabL, zBot, cam),
+        ],
+        navy: [
+          projectPoint3D(xNose, yCabL, 0.25, cam),
+          projectPoint3D(xBulk, yCabL, 0.25, cam),
+          projectPoint3D(xBulk, yCabL, 0.38, cam),
+          projectPoint3D(xNose, yCabL, 0.38, cam),
+        ],
+        red: [
+          projectPoint3D(xNose, yCabL, 0.13, cam),
+          projectPoint3D(xBulk, yCabL, 0.13, cam),
+          projectPoint3D(xBulk, yCabL, 0.21, cam),
+          projectPoint3D(xNose, yCabL, 0.21, cam),
+        ],
+        win: [
+          projectPoint3D(xWind + 0.12, yCabL + 0.01, zHood + 0.08, cam),
+          projectPoint3D(xBulk - 0.14, yCabL + 0.01, zHood + 0.08, cam),
+          projectPoint3D(xBulk - 0.14, yCabL + 0.01, zCabRoof - 0.08, cam),
+          projectPoint3D(xWind + 0.24, yCabL + 0.01, zCabRoof - 0.08, cam),
+        ],
+      },
+      {
+        nx: -1,
+        ny: 0,
+        fill: '#e2e8f0',
+        stroke: '#475569',
+        pts: [
+          projectPoint3D(xNose, yCabR, zBot, cam),
+          projectPoint3D(xNose, yCabL, zBot, cam),
+          projectPoint3D(xNose, yCabL, zHood, cam),
+          projectPoint3D(xNose, yCabR, zHood, cam),
+        ],
+        grille: true,
+      },
+    ];
+
+    for (const f of cabFaces) {
+      const vis = f.nx * cam.sinYaw + f.ny * cam.cosYaw;
+      if (vis <= -0.05) continue;
+      recordTruckQuad(ctx, f.pts, f.fill, f.stroke, 1.2, recOcc, cabMidDepth);
+      if (f.navy) fillQuad3D(ctx, f.navy, '#1d4f91', null, 0);
+      if (f.red) fillQuad3D(ctx, f.red, '#c8372d', null, 0);
+      if (f.win) fillQuad3D(ctx, f.win, '#bae6fd', '#1d4f91', 1);
+      if (f.grille) {
+        fillQuad3D(
+          ctx,
+          [
+            projectPoint3D(xNose - 0.01, yCabR + 0.35, -0.02, cam),
+            projectPoint3D(xNose - 0.01, yCabL - 0.35, -0.02, cam),
+            projectPoint3D(xNose - 0.01, yCabL - 0.35, 0.38, cam),
+            projectPoint3D(xNose - 0.01, yCabR + 0.35, 0.38, cam),
+          ],
+          '#334155',
+          null,
+          0
+        );
+        fillQuad3D(
+          ctx,
+          [
+            projectPoint3D(xNose - 0.04, yCabR - 0.06, zBot, cam),
+            projectPoint3D(xNose - 0.04, yCabL + 0.06, zBot, cam),
+            projectPoint3D(xNose - 0.04, yCabL + 0.06, -0.09, cam),
+            projectPoint3D(xNose - 0.04, yCabR - 0.06, -0.09, cam),
+          ],
+          '#334155',
+          null,
+          0
+        );
+      }
+    }
+
+    // Sloped hood + windshield
+    recordTruckQuad(
+      ctx,
+      [
+        projectPoint3D(xNose, yCabR, zHood, cam),
+        projectPoint3D(xWind, yCabR, zHood + 0.05, cam),
+        projectPoint3D(xWind, yCabL, zHood + 0.05, cam),
+        projectPoint3D(xNose, yCabL, zHood, cam),
+      ],
+      '#ffffff',
+      '#64748b',
+      1.15,
+      recOcc,
+      cabMidDepth
+    );
+    if (-cam.sinYaw > -0.68) {
+      fillQuad3D(
+        ctx,
+        [
+          projectPoint3D(xWind, yCabR + 0.1, zHood + 0.05, cam),
+          projectPoint3D(xWind + 0.24, yCabR + 0.1, zCabRoof, cam),
+          projectPoint3D(xWind + 0.24, yCabL - 0.1, zCabRoof, cam),
+          projectPoint3D(xWind, yCabL - 0.1, zHood + 0.05, cam),
+        ],
+        '#bae6fd',
+        '#1d4f91',
+        1.1
+      );
+    }
+
+    // Cab-Over Moving-Van Attic Overhang ("Mom's Attic")
+    const zAtticBot = 0.98;
+    const zAtticTop = 1.54;
+    const atticDepth = projectPoint3D((xAttic + xBulk) * 0.5, cyMid, 1.25, cam).depth;
+
+    const atticFaces = [
+      {
+        nx: 0,
+        ny: -1,
+        fill: '#ffffff',
+        pts: [
+          projectPoint3D(xAttic, yBoxR, zAtticBot, cam),
+          projectPoint3D(xBulk, yBoxR, zAtticBot, cam),
+          projectPoint3D(xBulk, yBoxR, zAtticTop, cam),
+          projectPoint3D(xAttic + 0.15, yBoxR, zAtticTop, cam),
+        ],
+        navy: [
+          projectPoint3D(xAttic + 0.04, yBoxR - 0.01, zAtticBot + 0.16, cam),
+          projectPoint3D(xBulk, yBoxR - 0.01, zAtticBot + 0.16, cam),
+          projectPoint3D(xBulk, yBoxR - 0.01, zAtticBot + 0.31, cam),
+          projectPoint3D(xAttic + 0.09, yBoxR - 0.01, zAtticBot + 0.31, cam),
+        ],
+        red: [
+          projectPoint3D(xAttic + 0.03, yBoxR - 0.01, zAtticBot + 0.05, cam),
+          projectPoint3D(xBulk, yBoxR - 0.01, zAtticBot + 0.05, cam),
+          projectPoint3D(xBulk, yBoxR - 0.01, zAtticBot + 0.12, cam),
+          projectPoint3D(xAttic + 0.05, yBoxR - 0.01, zAtticBot + 0.12, cam),
+        ],
+      },
+      {
+        nx: 0,
+        ny: 1,
+        fill: '#f1f5f9',
+        pts: [
+          projectPoint3D(xAttic, yBoxL, zAtticBot, cam),
+          projectPoint3D(xAttic + 0.15, yBoxL, zAtticTop, cam),
+          projectPoint3D(xBulk, yBoxL, zAtticTop, cam),
+          projectPoint3D(xBulk, yBoxL, zAtticBot, cam),
+        ],
+        navy: [
+          projectPoint3D(xAttic + 0.04, yBoxL + 0.01, zAtticBot + 0.16, cam),
+          projectPoint3D(xBulk, yBoxL + 0.01, zAtticBot + 0.16, cam),
+          projectPoint3D(xBulk, yBoxL + 0.01, zAtticBot + 0.31, cam),
+          projectPoint3D(xAttic + 0.09, yBoxL + 0.01, zAtticBot + 0.31, cam),
+        ],
+        red: [
+          projectPoint3D(xAttic + 0.03, yBoxL + 0.01, zAtticBot + 0.05, cam),
+          projectPoint3D(xBulk, yBoxL + 0.01, zAtticBot + 0.05, cam),
+          projectPoint3D(xBulk, yBoxL + 0.01, zAtticBot + 0.12, cam),
+          projectPoint3D(xAttic + 0.05, yBoxL + 0.01, zAtticBot + 0.12, cam),
+        ],
+      },
+      {
+        nx: -1,
+        ny: 0,
+        fill: '#f8fafc',
+        pts: [
+          projectPoint3D(xAttic, yBoxR, zAtticBot, cam),
+          projectPoint3D(xAttic, yBoxL, zAtticBot, cam),
+          projectPoint3D(xAttic + 0.15, yBoxL, zAtticTop, cam),
+          projectPoint3D(xAttic + 0.15, yBoxR, zAtticTop, cam),
+        ],
+        frontStripe: true,
+      },
+      {
+        nx: 1,
+        ny: 0,
+        fill: '#f1f5f9',
+        pts: [
+          projectPoint3D(xBulk, yBoxR, zBot, cam),
+          projectPoint3D(xBulk, yBoxL, zBot, cam),
+          projectPoint3D(xBulk, yBoxL, zAtticTop, cam),
+          projectPoint3D(xBulk, yBoxR, zAtticTop, cam),
+        ],
+      },
+    ];
+
+    for (const f of atticFaces) {
+      const vis = f.nx * cam.sinYaw + f.ny * cam.cosYaw;
+      if (vis <= -0.05) continue;
+      recordTruckQuad(ctx, f.pts, f.fill, '#64748b', 1.25, recOcc, atticDepth);
+      if (f.navy) fillQuad3D(ctx, f.navy, '#1d4f91', null, 0);
+      if (f.red) fillQuad3D(ctx, f.red, '#c8372d', null, 0);
+      if (f.frontStripe) {
+        fillQuad3D(
+          ctx,
+          [
+            projectPoint3D(xAttic + 0.05, yBoxR + 0.45, zAtticBot + 0.15, cam),
+            projectPoint3D(xAttic + 0.05, yBoxL - 0.45, zAtticBot + 0.15, cam),
+            projectPoint3D(xAttic + 0.1, yBoxL - 0.45, zAtticTop - 0.16, cam),
+            projectPoint3D(xAttic + 0.1, yBoxR + 0.45, zAtticTop - 0.16, cam),
+          ],
+          '#1d4f91',
+          null,
+          0
+        );
+      }
+    }
+
+    // Attic Roof
+    recordTruckQuad(
+      ctx,
+      [
+        projectPoint3D(xAttic + 0.15, yBoxR, zAtticTop, cam),
+        projectPoint3D(xBulk, yBoxR, zAtticTop, cam),
+        projectPoint3D(xBulk, yBoxL, zAtticTop, cam),
+        projectPoint3D(xAttic + 0.15, yBoxL, zAtticTop, cam),
+      ],
+      '#ffffff',
+      '#1d4f91',
+      1.3,
+      recOcc,
+      atticDepth
+    );
+
+    ctx.restore();
+  }
+
+  function drawPostalTruckEnvironment(ctx, cam) {
     const G = state.gridSize;
-    const minC = -0.83;
-    const maxC = G - 0.17;
+    const tr = state.truck;
+    const occluders = [];
+    if (tr) tr.occluders = occluders;
 
-    // Low white postal truck side-body trim & rear bumper with blue/red stripe (z = -0.22 .. 0.16)
-    for (const seg of [
+    const xMin = -0.82;
+    const xMax = G - 0.18;
+    const yMin = -0.8;
+    const yMax = G - 0.2;
+    const xNose = xMin - 1.68;
+    const steer = tr ? tr.steerAngle : 0;
+
+    // 1. Soft grounded drop-shadow beneath the moving van (no road!)
+    const flatCam = { ...cam, truckBodyRoll: 0 };
+    fillQuad3D(
+      ctx,
       [
-        { x: maxC, y: minC },
-        { x: maxC, y: maxC },
+        projectPoint3D(xNose + 0.05, yMin - 0.08, -0.64, flatCam),
+        projectPoint3D(xMax + 0.12, yMin - 0.08, -0.64, flatCam),
+        projectPoint3D(xMax + 0.12, yMax + 0.08, -0.64, flatCam),
+        projectPoint3D(xNose + 0.05, yMax + 0.08, -0.64, flatCam),
       ],
+      'rgba(23, 37, 59, 0.10)',
+      null,
+      0
+    );
+
+    // 2. Far-side tires (steered front + dual rear moving-van wheels)
+    const wheelSpecs = [
+      { x: xMin - 0.94, y: yMin + 0.2, steer, dual: false },
+      { x: xMin - 0.94, y: yMax - 0.2, steer, dual: false },
+      { x: xMax - 0.95, y: yMin - 0.04, steer: 0, dual: true },
+      { x: xMax - 0.95, y: yMax + 0.04, steer: 0, dual: true },
+    ];
+    for (const wh of wheelSpecs) {
+      const sideVis = (wh.y < (G - 1) * 0.5 ? -1 : 1) * cam.cosYaw;
+      if (sideVis <= 0) drawTruckWheel3D(ctx, wh.x, wh.y, -0.25, wh.steer, wh.dual, cam);
+    }
+
+    // 3. Solid Cab-Over Box Cab when behind the cargo bay
+    const cabFrontVis = -1 * cam.sinYaw;
+    if (cabFrontVis <= 0.15) {
+      drawPostalCabOverAttic3D(ctx, cam, G, 1, occluders);
+    }
+
+    // 4. Brushed Aluminum Cargo Bay Floor (z = 0)
+    const floorDepth = projectPoint3D((xMin + xMax) * 0.5, (yMin + yMax) * 0.5, 0, cam).depth;
+    recordTruckQuad(
+      ctx,
       [
-        { x: minC, y: maxC },
-        { x: maxC, y: maxC },
+        projectPoint3D(xMin, yMin, 0, cam),
+        projectPoint3D(xMax, yMin, 0, cam),
+        projectPoint3D(xMax, yMax, 0, cam),
+        projectPoint3D(xMin, yMax, 0, cam),
       ],
-    ]) {
-      const [a, b] = seg;
-      const wall = [
-        projectPoint3D(a.x, a.y, -0.22, cam),
-        projectPoint3D(b.x, b.y, -0.22, cam),
-        projectPoint3D(b.x, b.y, 0.16, cam),
-        projectPoint3D(a.x, a.y, 0.16, cam),
-      ];
+      '#e2e8f0',
+      '#64748b',
+      1.8,
+      occluders,
+      floorDepth
+    );
+    ctx.strokeStyle = 'rgba(100, 116, 139, 0.32)';
+    ctx.lineWidth = 1;
+    for (let ry = yMin + 0.45; ry < yMax - 0.2; ry += 0.55) {
+      const r0 = projectPoint3D(xMin + 0.08, ry, 0.005, cam);
+      const r1 = projectPoint3D(xMax - 0.08, ry, 0.005, cam);
       ctx.beginPath();
-      wall.forEach((p, i) => (i === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(248, 250, 252, 0.88)';
-      ctx.fill();
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 1.2;
+      ctx.moveTo(r0.sx, r0.sy);
+      ctx.lineTo(r1.sx, r1.sy);
       ctx.stroke();
+    }
 
-      const blueStripe = [
-        projectPoint3D(a.x, a.y, -0.02, cam),
-        projectPoint3D(b.x, b.y, -0.02, cam),
-        projectPoint3D(b.x, b.y, 0.08, cam),
-        projectPoint3D(a.x, a.y, 0.08, cam),
-      ];
-      ctx.beginPath();
-      blueStripe.forEach((p, i) => (i === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-      ctx.closePath();
-      ctx.fillStyle = '#1d4f91';
-      ctx.fill();
+    // 5. Far-side corrugated Postal White Moving-Van Walls + Navy & Crimson Stripes
+    const walls = [
+      { ax: xMin, ay: yMin, bx: xMax, by: yMin, nx: 0, ny: -1 },
+      { ax: xMin, ay: yMax, bx: xMax, by: yMax, nx: 0, ny: 1 },
+      { ax: xMax, ay: yMin, bx: xMax, by: yMax, nx: 1, ny: 0, isTail: true },
+    ];
 
-      const redStripe = [
-        projectPoint3D(a.x, a.y, -0.1, cam),
-        projectPoint3D(b.x, b.y, -0.1, cam),
-        projectPoint3D(b.x, b.y, -0.04, cam),
-        projectPoint3D(a.x, a.y, -0.04, cam),
-      ];
+    for (const wl of walls) {
+      const vis = wl.nx * cam.sinYaw + wl.ny * cam.cosYaw;
+      if (vis <= 0) {
+        const zTop = wl.isTail ? 0.42 : 0.98;
+        const wDepth = projectPoint3D(
+          (wl.ax + wl.bx) * 0.5,
+          (wl.ay + wl.by) * 0.5,
+          zTop * 0.4,
+          cam
+        ).depth;
+        recordTruckQuad(
+          ctx,
+          [
+            projectPoint3D(wl.ax, wl.ay, -0.26, cam),
+            projectPoint3D(wl.bx, wl.by, -0.26, cam),
+            projectPoint3D(wl.bx, wl.by, zTop, cam),
+            projectPoint3D(wl.ax, wl.ay, zTop, cam),
+          ],
+          '#ffffff',
+          '#64748b',
+          1.4,
+          occluders,
+          wDepth
+        );
+        if (!wl.isTail) {
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
+          ctx.lineWidth = 1;
+          for (let rx = xMin + 0.55; rx < xMax - 0.2; rx += 0.62) {
+            const p0 = projectPoint3D(rx, wl.ay, -0.22, cam);
+            const p1 = projectPoint3D(rx, wl.ay, zTop - 0.03, cam);
+            ctx.beginPath();
+            ctx.moveTo(p0.sx, p0.sy);
+            ctx.lineTo(p1.sx, p1.sy);
+            ctx.stroke();
+          }
+          fillQuad3D(
+            ctx,
+            [
+              projectPoint3D(wl.ax, wl.ay, 0.46, cam),
+              projectPoint3D(wl.bx, wl.by, 0.46, cam),
+              projectPoint3D(wl.bx, wl.by, 0.62, cam),
+              projectPoint3D(wl.ax, wl.ay, 0.62, cam),
+            ],
+            '#1d4f91',
+            null,
+            0
+          );
+          fillQuad3D(
+            ctx,
+            [
+              projectPoint3D(wl.ax, wl.ay, 0.33, cam),
+              projectPoint3D(wl.bx, wl.by, 0.33, cam),
+              projectPoint3D(wl.bx, wl.by, 0.42, cam),
+              projectPoint3D(wl.ax, wl.ay, 0.42, cam),
+            ],
+            '#c8372d',
+            null,
+            0
+          );
+        }
+      }
+    }
+  }
+
+  function drawPostalTruckForeground(ctx, cam, tSec) {
+    const G = state.gridSize;
+    const tr = state.truck;
+    const occluders = tr && tr.occluders ? tr.occluders : [];
+
+    const xMin = -0.82;
+    const xMax = G - 0.18;
+    const yMin = -0.8;
+    const yMax = G - 0.2;
+    const xNose = xMin - 1.68;
+    const yCabR = yMin + 0.3;
+    const yCabL = yMax - 0.3;
+    const steer = tr ? tr.steerAngle : 0;
+
+    // Record drawn parcel cubes into occluders so parcel stacks block any hidden blinker behind them
+    for (const c of state.cubes) {
+      const b0 = projectPoint3D(c.wx - 0.5, c.wy - 0.5, c.wz, cam);
+      const b1 = projectPoint3D(c.wx + 0.5, c.wy - 0.5, c.wz, cam);
+      const b2 = projectPoint3D(c.wx + 0.5, c.wy + 0.5, c.wz, cam);
+      const b3 = projectPoint3D(c.wx - 0.5, c.wy + 0.5, c.wz, cam);
+      const t0 = projectPoint3D(c.wx - 0.5, c.wy - 0.5, c.wz + 1, cam);
+      const t1 = projectPoint3D(c.wx + 0.5, c.wy - 0.5, c.wz + 1, cam);
+      const t2 = projectPoint3D(c.wx + 0.5, c.wy + 0.5, c.wz + 1, cam);
+      const t3 = projectPoint3D(c.wx - 0.5, c.wy + 0.5, c.wz + 1, cam);
+      const cDepth = projectPoint3D(c.wx, c.wy, c.wz + 0.5, cam).depth;
+      occluders.push({ pts: [t0, t1, t2, t3], depth: cDepth });
+      if (cam.sinYaw > 0.01) occluders.push({ pts: [t1, t2, b2, b1], depth: cDepth });
+      else occluders.push({ pts: [t3, t0, b0, b3], depth: cDepth });
+      if (cam.cosYaw > 0.01) occluders.push({ pts: [t2, t3, b3, b2], depth: cDepth });
+      else occluders.push({ pts: [t0, t1, b1, b0], depth: cDepth });
+    }
+
+    // 1. Foreground cutaway walls + Navy & Crimson stripes + Rear dock step-bumper
+    const walls = [
+      { ax: xMin, ay: yMin, bx: xMax, by: yMin, nx: 0, ny: -1 },
+      { ax: xMin, ay: yMax, bx: xMax, by: yMax, nx: 0, ny: 1 },
+      { ax: xMax, ay: yMin, bx: xMax, by: yMax, nx: 1, ny: 0, isTail: true },
+    ];
+
+    for (const wl of walls) {
+      const vis = wl.nx * cam.sinYaw + wl.ny * cam.cosYaw;
+      if (vis > 0) {
+        const wDepth = projectPoint3D(
+          (wl.ax + wl.bx) * 0.5,
+          (wl.ay + wl.by) * 0.5,
+          -0.05,
+          cam
+        ).depth;
+        recordTruckQuad(
+          ctx,
+          [
+            projectPoint3D(wl.ax, wl.ay, -0.28, cam),
+            projectPoint3D(wl.bx, wl.by, -0.28, cam),
+            projectPoint3D(wl.bx, wl.by, 0.16, cam),
+            projectPoint3D(wl.ax, wl.ay, 0.16, cam),
+          ],
+          'rgba(248, 250, 252, 0.94)',
+          '#64748b',
+          1.25,
+          occluders,
+          wDepth
+        );
+        fillQuad3D(
+          ctx,
+          [
+            projectPoint3D(wl.ax, wl.ay, -0.01, cam),
+            projectPoint3D(wl.bx, wl.by, -0.01, cam),
+            projectPoint3D(wl.bx, wl.by, 0.09, cam),
+            projectPoint3D(wl.ax, wl.ay, 0.09, cam),
+          ],
+          '#1d4f91',
+          null,
+          0
+        );
+        fillQuad3D(
+          ctx,
+          [
+            projectPoint3D(wl.ax, wl.ay, -0.13, cam),
+            projectPoint3D(wl.bx, wl.by, -0.13, cam),
+            projectPoint3D(wl.bx, wl.by, -0.04, cam),
+            projectPoint3D(wl.ax, wl.ay, -0.04, cam),
+          ],
+          '#c8372d',
+          null,
+          0
+        );
+        if (wl.isTail) {
+          fillQuad3D(
+            ctx,
+            [
+              projectPoint3D(xMax + 0.08, yMin + 0.18, -0.32, cam),
+              projectPoint3D(xMax + 0.08, yMax - 0.18, -0.32, cam),
+              projectPoint3D(xMax + 0.08, yMax - 0.18, -0.16, cam),
+              projectPoint3D(xMax + 0.08, yMin + 0.18, -0.16, cam),
+            ],
+            '#334155',
+            '#0f172a',
+            1
+          );
+        }
+      }
+    }
+
+    // 2. Near-side tires
+    const wheelSpecs = [
+      { x: xMin - 0.94, y: yMin + 0.2, steer, dual: false },
+      { x: xMin - 0.94, y: yMax - 0.2, steer, dual: false },
+      { x: xMax - 0.95, y: yMin - 0.04, steer: 0, dual: true },
+      { x: xMax - 0.95, y: yMax + 0.04, steer: 0, dual: true },
+    ];
+    for (const wh of wheelSpecs) {
+      const sideVis = (wh.y < (G - 1) * 0.5 ? -1 : 1) * cam.cosYaw;
+      if (sideVis > 0) drawTruckWheel3D(ctx, wh.x, wh.y, -0.25, wh.steer, wh.dual, cam);
+    }
+
+    // 3. Translucent cutaway cab if rotated in front of cargo bay so parcels remain 100% countable
+    const cabFrontVis = -1 * cam.sinYaw;
+    if (cabFrontVis > 0.15) {
+      drawPostalCabOverAttic3D(ctx, cam, G, 0.42, occluders);
+    }
+
+    // 4. Directional Exterior Corner Blinkers — strictly culled if hidden behind vehicle or parcels!
+    const blinking = tr && (tr.phase === 'signal' || tr.phase === 'turning');
+    const blinkOn = blinking && Math.floor((tSec || 0) * 7.5) % 2 === 0;
+    const candidates = [
+      // LEFT SIDE (+Y)
+      { x: xMax + 0.03, y: yMax + 0.02, z: 0.08, side: 'left', endNX: 1, sideNY: 1 },
+      { x: xNose - 0.03, y: yCabL + 0.02, z: 0.28, side: 'left', endNX: -1, sideNY: 1 },
+      // RIGHT SIDE (-Y)
+      { x: xMax + 0.03, y: yMin - 0.02, z: 0.08, side: 'right', endNX: 1, sideNY: -1 },
+      { x: xNose - 0.03, y: yCabR - 0.02, z: 0.28, side: 'right', endNX: -1, sideNY: -1 },
+    ];
+
+    if (tr) tr.lastVisibleActiveCount = 0;
+
+    for (const lp of candidates) {
+      const vEnd = lp.endNX * cam.sinYaw;
+      const vSide = lp.sideNY * cam.cosYaw;
+      if (vEnd <= -0.01 && vSide <= -0.01) continue;
+
+      const pt = projectPoint3D(lp.x, lp.y, lp.z, cam);
+      let blocked = false;
+      for (const occ of occluders) {
+        if (occ.depth > pt.depth + 0.14 && pointInScreenPoly(pt.sx, pt.sy, occ.pts)) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+
+      const active = blinking && tr && lp.side === tr.turnSide;
+      if (tr && lp.side === tr.turnSide) tr.lastVisibleActiveCount += 1;
+
+      if (active && blinkOn) {
+        const haloR = Math.max(12, cam.scale * 0.42);
+        const halo = ctx.createRadialGradient(pt.sx, pt.sy, 1, pt.sx, pt.sy, haloR);
+        halo.addColorStop(0, 'rgba(251, 191, 36, 0.88)');
+        halo.addColorStop(0.5, 'rgba(245, 158, 11, 0.36)');
+        halo.addColorStop(1, 'rgba(245, 158, 11, 0)');
+        ctx.beginPath();
+        ctx.arc(pt.sx, pt.sy, haloR, 0, Math.PI * 2);
+        ctx.fillStyle = halo;
+        ctx.fill();
+      }
+
+      const lampR = active && blinkOn ? Math.max(4.8, cam.scale * 0.16) : Math.max(3, cam.scale * 0.1);
       ctx.beginPath();
-      redStripe.forEach((p, i) => (i === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-      ctx.closePath();
-      ctx.fillStyle = '#c8372d';
+      ctx.arc(pt.sx, pt.sy, lampR, 0, Math.PI * 2);
+      ctx.fillStyle = active ? (blinkOn ? '#fde047' : '#92400e') : '#991b1b';
       ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = active && blinkOn ? 1.4 : 0.9;
+      ctx.stroke();
     }
   }
 
@@ -2596,7 +4104,7 @@
     const maxC = G - 0.35;
 
     if (levelId === 'ship') {
-      drawShipEnvironment(ctx, cam, tSec);
+      drawShipEnvironment(ctx, cam, tSec, w, h);
       return;
     }
 
@@ -2606,99 +4114,7 @@
     }
 
     if (levelId === 'truck') {
-      // Daylight highway lane dashes beneath the Postal Mail Truck
-      ctx.save();
-      const roadAngle = Math.atan2(SIN_PITCH, 1) * 0.65;
-      ctx.strokeStyle = 'rgba(217, 119, 6, 0.42)';
-      ctx.lineWidth = 3;
-      ctx.setLineDash([18, 22]);
-      ctx.lineDashOffset = -(tSec * 220);
-      for (const offset of [-0.36, 0.38]) {
-        ctx.beginPath();
-        ctx.moveTo(0, h * (0.52 + offset) + w * 0.18 * Math.tan(roadAngle));
-        ctx.lineTo(w, h * (0.52 + offset) - w * 0.18 * Math.tan(roadAngle));
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      const tMin = minC - 0.18;
-      const tMax = maxC + 0.18;
-
-      // Ribbed aluminum Postal Delivery Truck cargo bay floor
-      const bedCorners = [
-        projectPoint3D(tMin, tMin, 0, cam),
-        projectPoint3D(tMax, tMin, 0, cam),
-        projectPoint3D(tMax, tMax, 0, cam),
-        projectPoint3D(tMin, tMax, 0, cam),
-      ];
-      ctx.beginPath();
-      bedCorners.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-      ctx.closePath();
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fill();
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 2.0;
-      ctx.stroke();
-
-      // Cargo bed ribs
-      ctx.strokeStyle = 'rgba(100, 116, 139, 0.32)';
-      ctx.lineWidth = 1;
-      for (let ry = tMin + 0.45; ry < tMax - 0.2; ry += 0.55) {
-        const r0 = projectPoint3D(tMin + 0.08, ry, 0.005, cam);
-        const r1 = projectPoint3D(tMax - 0.08, ry, 0.005, cam);
-        ctx.beginPath();
-        ctx.moveTo(r0.sx, r0.sy);
-        ctx.lineTo(r1.sx, r1.sy);
-        ctx.stroke();
-      }
-
-      // White Postal Mail Truck cab bulkhead & left wall with iconic Navy & Crimson postal stripes!
-      const railH = 0.88;
-      for (const [ax, ay, bx, by] of [
-        [tMin, tMin, tMax, tMin],
-        [tMin, tMin, tMin, tMax],
-      ]) {
-        const wall = [
-          projectPoint3D(ax, ay, 0, cam),
-          projectPoint3D(bx, by, 0, cam),
-          projectPoint3D(bx, by, railH, cam),
-          projectPoint3D(ax, ay, railH, cam),
-        ];
-        ctx.beginPath();
-        wall.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-        ctx.closePath();
-        ctx.fillStyle = '#ffffff';
-        ctx.fill();
-        ctx.strokeStyle = '#64748b';
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-
-        // Postal Eagle Blue stripe
-        const blueBand = [
-          projectPoint3D(ax, ay, 0.46, cam),
-          projectPoint3D(bx, by, 0.46, cam),
-          projectPoint3D(bx, by, 0.62, cam),
-          projectPoint3D(ax, ay, 0.62, cam),
-        ];
-        ctx.beginPath();
-        blueBand.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-        ctx.closePath();
-        ctx.fillStyle = '#1d4f91';
-        ctx.fill();
-
-        // Postage Crimson stripe
-        const redBand = [
-          projectPoint3D(ax, ay, 0.33, cam),
-          projectPoint3D(bx, by, 0.33, cam),
-          projectPoint3D(bx, by, 0.42, cam),
-          projectPoint3D(ax, ay, 0.42, cam),
-        ];
-        ctx.beginPath();
-        redBand.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-        ctx.closePath();
-        ctx.fillStyle = '#c8372d';
-        ctx.fill();
-      }
+      drawPostalTruckEnvironment(ctx, cam);
       return;
     }
 
@@ -2746,7 +4162,12 @@
       return;
     }
 
-    if (levelId === 'slide' || levelId === 'carriers') {
+    if (levelId === 'slide') {
+      drawStorageUnitEnvironment(ctx, cam, G);
+      return;
+    }
+
+    if (levelId === 'carriers') {
       ctx.strokeStyle = 'rgba(148, 134, 112, 0.35)';
       ctx.lineWidth = 1.05;
       for (let x = 0; x < G; x++) {
@@ -2770,15 +4191,24 @@
     }
 
     if (levelId === 'sway') {
+      const pZ = state.sway ? state.sway.platformZ : 0;
+      const zTop = pZ - 0.04;
+      const zBot = pZ - 0.2;
       const pallet = [
-        projectPoint3D(minC, minC, -0.05, cam),
-        projectPoint3D(maxC, minC, -0.05, cam),
-        projectPoint3D(maxC, maxC, -0.05, cam),
-        projectPoint3D(minC, maxC, -0.05, cam),
+        projectPoint3D(minC, minC, zTop, cam),
+        projectPoint3D(maxC, minC, zTop, cam),
+        projectPoint3D(maxC, maxC, zTop, cam),
+        projectPoint3D(minC, maxC, zTop, cam),
       ];
-      const apex = projectPoint3D(cam.cx, cam.cy, 4.8, cam);
-      ctx.strokeStyle = 'rgba(71, 85, 105, 0.45)';
-      ctx.lineWidth = 1.4;
+      const palletBot = [
+        projectPoint3D(minC, minC, zBot, cam),
+        projectPoint3D(maxC, minC, zBot, cam),
+        projectPoint3D(maxC, maxC, zBot, cam),
+        projectPoint3D(minC, maxC, zBot, cam),
+      ];
+      const apex = { sx: cam.ox + cam.shakeX * 0.14, sy: -36 };
+      ctx.strokeStyle = 'rgba(51, 65, 85, 0.55)';
+      ctx.lineWidth = 1.65;
       [pallet[0], pallet[1]].forEach((corner) => {
         ctx.beginPath();
         ctx.moveTo(corner.sx, corner.sy);
@@ -2786,32 +4216,67 @@
         ctx.stroke();
       });
 
-      ctx.beginPath();
-      pallet.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(180, 136, 82, 0.35)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(120, 84, 42, 0.68)';
-      ctx.lineWidth = 1.9;
-      ctx.stroke();
+      // 3D wooden crane pallet front aprons
+      fillQuad3D(
+        ctx,
+        [pallet[1], pallet[2], palletBot[2], palletBot[1]],
+        '#b98549',
+        'rgba(92, 60, 26, 0.78)',
+        1.4
+      );
+      fillQuad3D(
+        ctx,
+        [pallet[3], pallet[2], palletBot[2], palletBot[3]],
+        '#9e6e38',
+        'rgba(92, 60, 26, 0.78)',
+        1.4
+      );
 
-      for (const b of state.birds) {
-        if (b.isPerched) continue;
-        if (b.wx < minC || b.wx > maxC || b.wy < minC || b.wy > maxC) continue;
-        const sh = projectPoint3D(b.wx, b.wy, -0.04, cam);
+      // Pallet top wooden deck + plank lines
+      fillQuad3D(
+        ctx,
+        pallet,
+        '#deb37c',
+        'rgba(108, 73, 35, 0.82)',
+        1.8
+      );
+      ctx.strokeStyle = 'rgba(120, 82, 40, 0.34)';
+      ctx.lineWidth = 1.1;
+      for (let s = 1; s <= G; s++) {
+        const wy = minC + ((maxC - minC) * s) / (G + 1);
+        const a = projectPoint3D(minC + 0.04, wy, zTop, cam);
+        const b = projectPoint3D(maxC - 0.04, wy, zTop, cam);
         ctx.beginPath();
-        ctx.ellipse(
-          sh.sx,
-          sh.sy,
-          Math.max(5, cam.scale * 0.28),
-          Math.max(3, cam.scale * 0.15),
-          0,
-          0,
-          Math.PI * 2
-        );
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
-        ctx.fill();
+        ctx.moveTo(a.sx, a.sy);
+        ctx.lineTo(b.sx, b.sy);
+        ctx.stroke();
       }
+
+      const shAlpha = Math.max(0, Math.min(1, 1 + pZ / 3.5)) * 0.16;
+      if (shAlpha > 0.005) {
+        for (const b of state.birds) {
+          if (b.isPerched) continue;
+          if (b.wx < minC || b.wx > maxC || b.wy < minC || b.wy > maxC) continue;
+          const sh = projectPoint3D(b.wx, b.wy, zTop + 0.01, cam);
+          ctx.beginPath();
+          ctx.ellipse(
+            sh.sx,
+            sh.sy,
+            Math.max(5, cam.scale * 0.28),
+            Math.max(3, cam.scale * 0.15),
+            0,
+            0,
+            Math.PI * 2
+          );
+          ctx.fillStyle = `rgba(15, 23, 42, ${shAlpha.toFixed(3)})`;
+          ctx.fill();
+        }
+      }
+      return;
+    }
+
+    if (levelId === 'still') {
+      drawMailroomEnvironment(ctx, cam, G);
       return;
     }
 
@@ -2827,6 +4292,710 @@
     );
     ctx.fillStyle = 'rgba(29, 79, 145, 0.09)';
     ctx.fill();
+  }
+
+  function fillQuad3D(ctx, pts, fill, stroke, lineW) {
+    ctx.beginPath();
+    pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
+    ctx.closePath();
+    if (fill) {
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lineW || 1.2;
+      ctx.stroke();
+    }
+  }
+
+  function drawStorageUnitEnvironment(ctx, cam, G) {
+    const uMin = -0.88;
+    const uMax = G - 1 + 0.88;
+    const zSlabBot = -0.24;
+    const zWallTop = 2.72;
+
+    // 1. Poured-Concrete Storage Unit Slab Floor (z = 0) + Cutaway Foundation Sill
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(uMin, uMin, 0, cam),
+        projectPoint3D(uMax, uMin, 0, cam),
+        projectPoint3D(uMax, uMax, 0, cam),
+        projectPoint3D(uMin, uMax, 0, cam),
+      ],
+      '#dcdad2',
+      '#64748b',
+      1.6
+    );
+
+    // Cutaway concrete front aprons + steel roll-up shutter floor track sill
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(uMin, uMax, zSlabBot, cam),
+        projectPoint3D(uMax, uMax, zSlabBot, cam),
+        projectPoint3D(uMax, uMax, 0, cam),
+        projectPoint3D(uMin, uMax, 0, cam),
+      ],
+      '#b6b3a8',
+      '#64748b',
+      1.2
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(uMax, uMin, zSlabBot, cam),
+        projectPoint3D(uMax, uMax, zSlabBot, cam),
+        projectPoint3D(uMax, uMax, 0, cam),
+        projectPoint3D(uMax, uMin, 0, cam),
+      ],
+      '#9e9b90',
+      '#64748b',
+      1.2
+    );
+
+    // Concrete expansion grid squares where boxes slide
+    for (let x = 0; x < G; x++) {
+      for (let y = 0; y < G; y++) {
+        fillQuad3D(
+          ctx,
+          [
+            projectPoint3D(x - 0.47, y - 0.47, 0.003, cam),
+            projectPoint3D(x + 0.47, y - 0.47, 0.003, cam),
+            projectPoint3D(x + 0.47, y + 0.47, 0.003, cam),
+            projectPoint3D(x - 0.47, y + 0.47, 0.003, cam),
+          ],
+          (x + y) % 2 === 0 ? 'rgba(236, 234, 226, 0.78)' : 'rgba(212, 210, 201, 0.68)',
+          'rgba(100, 116, 139, 0.34)',
+          1.0
+        );
+      }
+    }
+
+    // Yellow/dark caution threshold strip along front doorway floor edge (x = uMax, y = uMax)
+    for (let s = 0; s < G + 1; s++) {
+      const yA = uMin + 0.14 + (s / (G + 1)) * (uMax - uMin - 0.28);
+      const yB = yA + (uMax - uMin - 0.28) / (G + 1);
+      fillQuad3D(
+        ctx,
+        [
+          projectPoint3D(uMax - 0.14, yA, 0.005, cam),
+          projectPoint3D(uMax, yA, 0.005, cam),
+          projectPoint3D(uMax, yB, 0.005, cam),
+          projectPoint3D(uMax - 0.14, yB, 0.005, cam),
+        ],
+        s % 2 === 0 ? '#eab308' : '#334155',
+        null,
+        0
+      );
+    }
+
+    // Warm overhead shop-light pool on the concrete floor
+    const glowCenter = projectPoint3D((G - 1) * 0.42, (G - 1) * 0.42, 0.01, cam);
+    const glowR = G * cam.scale * 0.68;
+    const floorGlow = ctx.createRadialGradient(
+      glowCenter.sx,
+      glowCenter.sy,
+      4,
+      glowCenter.sx,
+      glowCenter.sy,
+      glowR
+    );
+    floorGlow.addColorStop(0, 'rgba(254, 249, 195, 0.32)');
+    floorGlow.addColorStop(1, 'rgba(254, 249, 195, 0)');
+    ctx.beginPath();
+    ctx.arc(glowCenter.sx, glowCenter.sy, glowR, 0, Math.PI * 2);
+    ctx.fillStyle = floorGlow;
+    ctx.fill();
+
+    // 2. Back-Left Corrugated Galvanized Steel Wall (x = uMin)
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(uMin, uMin, 0, cam),
+        projectPoint3D(uMin, uMax, 0, cam),
+        projectPoint3D(uMin, uMax, zWallTop, cam),
+        projectPoint3D(uMin, uMin, zWallTop, cam),
+      ],
+      '#e4e8ef',
+      '#64748b',
+      1.5
+    );
+    // Horizontal trapezoidal sheet-metal corrugation ribs on Back-Left Wall
+    for (let z = 0.24; z < zWallTop - 0.12; z += 0.24) {
+      const a0 = projectPoint3D(uMin + 0.005, uMin + 0.06, z, cam);
+      const b0 = projectPoint3D(uMin + 0.005, uMax - 0.06, z, cam);
+      ctx.strokeStyle = 'rgba(100, 116, 139, 0.36)';
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      ctx.moveTo(a0.sx, a0.sy);
+      ctx.lineTo(b0.sx, b0.sy);
+      ctx.stroke();
+
+      const a1 = projectPoint3D(uMin + 0.005, uMin + 0.06, z + 0.07, cam);
+      const b1 = projectPoint3D(uMin + 0.005, uMax - 0.06, z + 0.07, cam);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(a1.sx, a1.sy);
+      ctx.lineTo(b1.sx, b1.sy);
+      ctx.stroke();
+    }
+
+    // 3. Back-Right Corrugated Galvanized Steel Wall (y = uMin)
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(uMin, uMin, 0, cam),
+        projectPoint3D(uMax, uMin, 0, cam),
+        projectPoint3D(uMax, uMin, zWallTop, cam),
+        projectPoint3D(uMin, uMin, zWallTop, cam),
+      ],
+      '#d5dce6',
+      '#64748b',
+      1.5
+    );
+    for (let z = 0.24; z < zWallTop - 0.12; z += 0.24) {
+      const a0 = projectPoint3D(uMin + 0.06, uMin + 0.005, z, cam);
+      const b0 = projectPoint3D(uMax - 0.06, uMin + 0.005, z, cam);
+      ctx.strokeStyle = 'rgba(71, 85, 105, 0.34)';
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      ctx.moveTo(a0.sx, a0.sy);
+      ctx.lineTo(b0.sx, b0.sy);
+      ctx.stroke();
+
+      const a1 = projectPoint3D(uMin + 0.06, uMin + 0.005, z + 0.07, cam);
+      const b1 = projectPoint3D(uMax - 0.06, uMin + 0.005, z + 0.07, cam);
+      ctx.strokeStyle = 'rgba(248, 250, 252, 0.55)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(a1.sx, a1.sy);
+      ctx.lineTo(b1.sx, b1.sy);
+      ctx.stroke();
+    }
+
+    // Dark rubber industrial cove baseboard along both back walls
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(uMin, uMin, 0, cam),
+        projectPoint3D(uMin, uMax, 0, cam),
+        projectPoint3D(uMin, uMax, 0.14, cam),
+        projectPoint3D(uMin, uMin, 0.14, cam),
+      ],
+      '#334155',
+      null,
+      0
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(uMin, uMin, 0, cam),
+        projectPoint3D(uMax, uMin, 0, cam),
+        projectPoint3D(uMax, uMin, 0.14, cam),
+        projectPoint3D(uMin, uMin, 0.14, cam),
+      ],
+      '#1e293b',
+      null,
+      0
+    );
+
+    // Galvanized steel vertical corner & door-jamb C-pillars
+    for (const [px, py, wxSpan, wySpan] of [
+      [uMin, uMin, 0.14, 0.14],
+      [uMin, uMax - 0.14, 0.12, 0.14],
+      [uMax - 0.14, uMin, 0.14, 0.12],
+    ]) {
+      fillQuad3D(
+        ctx,
+        [
+          projectPoint3D(px, py + wySpan, 0, cam),
+          projectPoint3D(px + wxSpan, py + wySpan, 0, cam),
+          projectPoint3D(px + wxSpan, py + wySpan, zWallTop, cam),
+          projectPoint3D(px, py + wySpan, zWallTop, cam),
+        ],
+        '#94a3b8',
+        '#475569',
+        1
+      );
+    }
+
+    // 4. Overhead Rolled-Up Corrugated Storage Door Coil on Back-Right Header (Postal Crimson!)
+    const dx0 = uMin + 0.34;
+    const dx1 = uMax - 0.24;
+    const dz0 = 2.08;
+    const dz1 = 2.6;
+    const dyFront = uMin + 0.22;
+    // Bottom & front face of rolled shutter drum
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dx0, uMin, dz0, cam),
+        projectPoint3D(dx1, uMin, dz0, cam),
+        projectPoint3D(dx1, dyFront, dz0, cam),
+        projectPoint3D(dx0, dyFront, dz0, cam),
+      ],
+      '#7f1d1d',
+      '#450a0a',
+      1
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dx0, dyFront, dz0, cam),
+        projectPoint3D(dx1, dyFront, dz0, cam),
+        projectPoint3D(dx1, dyFront, dz1, cam),
+        projectPoint3D(dx0, dyFront, dz1, cam),
+      ],
+      '#c8372d',
+      '#7f1d1d',
+      1.3
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dx0, uMin, dz1, cam),
+        projectPoint3D(dx1, uMin, dz1, cam),
+        projectPoint3D(dx1, dyFront, dz1, cam),
+        projectPoint3D(dx0, dyFront, dz1, cam),
+      ],
+      '#dc2626',
+      '#7f1d1d',
+      1.1
+    );
+    // Horizontal shutter slats + chrome bottom latch bar
+    ctx.strokeStyle = 'rgba(254, 202, 202, 0.55)';
+    ctx.lineWidth = 1;
+    for (let sz = dz0 + 0.11; sz < dz1 - 0.05; sz += 0.12) {
+      const sA = projectPoint3D(dx0 + 0.04, dyFront + 0.01, sz, cam);
+      const sB = projectPoint3D(dx1 - 0.04, dyFront + 0.01, sz, cam);
+      ctx.beginPath();
+      ctx.moveTo(sA.sx, sA.sy);
+      ctx.lineTo(sB.sx, sB.sy);
+      ctx.stroke();
+    }
+    // Chrome slide-latch handle + hanging pull-cord on right side of shutter
+    const ropeTop = projectPoint3D(dx1 - 0.25, dyFront + 0.03, dz0, cam);
+    const ropeBot = projectPoint3D(dx1 - 0.25, dyFront + 0.03, dz0 - 0.48, cam);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(ropeTop.sx, ropeTop.sy);
+    ctx.lineTo(ropeBot.sx, ropeBot.sy);
+    ctx.stroke();
+    ctx.fillStyle = '#c8372d';
+    ctx.fillRect(ropeBot.sx - 4, ropeBot.sy, 8, 3.2);
+
+    // 5. High Steel Utility Shelf on Back-Left Wall
+    const sy0 = uMin + 0.55;
+    const sy1 = uMin + 2.35;
+    const szShelf = 1.62;
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(uMin, sy0, szShelf, cam),
+        projectPoint3D(uMin + 0.34, sy0, szShelf, cam),
+        projectPoint3D(uMin + 0.34, sy1, szShelf, cam),
+        projectPoint3D(uMin, sy1, szShelf, cam),
+      ],
+      '#94a3b8',
+      '#475569',
+      1.15
+    );
+    // Two neat archival storage totes sitting high on the wall shelf
+    for (const [tyA, tyB, toteCol, lidCol] of [
+      [sy0 + 0.14, sy0 + 0.82, '#1d4f91', '#f8fafc'],
+      [sy0 + 0.98, sy0 + 1.64, '#d97706', '#fef3c7'],
+    ]) {
+      fillQuad3D(
+        ctx,
+        [
+          projectPoint3D(uMin + 0.32, tyA, szShelf + 0.02, cam),
+          projectPoint3D(uMin + 0.32, tyB, szShelf + 0.02, cam),
+          projectPoint3D(uMin + 0.32, tyB, szShelf + 0.42, cam),
+          projectPoint3D(uMin + 0.32, tyA, szShelf + 0.42, cam),
+        ],
+        toteCol,
+        '#1e293b',
+        1
+      );
+      fillQuad3D(
+        ctx,
+        [
+          projectPoint3D(uMin + 0.04, tyA - 0.02, szShelf + 0.42, cam),
+          projectPoint3D(uMin + 0.34, tyA - 0.02, szShelf + 0.42, cam),
+          projectPoint3D(uMin + 0.34, tyB + 0.02, szShelf + 0.42, cam),
+          projectPoint3D(uMin + 0.04, tyB + 0.02, szShelf + 0.42, cam),
+        ],
+        lidCol,
+        '#475569',
+        0.9
+      );
+    }
+  }
+
+  function drawMailroomEnvironment(ctx, cam, G) {
+    const rMin = -1.05;
+    const rMax = G - 1 + 1.05;
+    const zFloor = -0.52;
+    const zDado = 0.42;
+    const zWallTop = 2.82;
+
+    // 1. Checkered Post-Office Linoleum Floor (z = -0.52) + Cutaway Slab Rim
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zFloor, cam),
+        projectPoint3D(rMax, rMin, zFloor, cam),
+        projectPoint3D(rMax, rMax, zFloor, cam),
+        projectPoint3D(rMin, rMax, zFloor, cam),
+      ],
+      '#efe6d4',
+      '#a8987e',
+      1.3
+    );
+
+    const tileSteps = G + 2;
+    const tileSize = (rMax - rMin) / tileSteps;
+    for (let ix = 0; ix < tileSteps; ix++) {
+      for (let iy = 0; iy < tileSteps; iy++) {
+        if ((ix + iy) % 2 === 0) continue;
+        const x0 = rMin + ix * tileSize;
+        const y0 = rMin + iy * tileSize;
+        fillQuad3D(
+          ctx,
+          [
+            projectPoint3D(x0, y0, zFloor + 0.002, cam),
+            projectPoint3D(x0 + tileSize, y0, zFloor + 0.002, cam),
+            projectPoint3D(x0 + tileSize, y0 + tileSize, zFloor + 0.002, cam),
+            projectPoint3D(x0, y0 + tileSize, zFloor + 0.002, cam),
+          ],
+          'rgba(196, 179, 152, 0.36)',
+          null,
+          0
+        );
+      }
+    }
+
+    // Cutaway floor slab thickness along front-left (y = rMax) & front-right (x = rMax)
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMax, zFloor, cam),
+        projectPoint3D(rMax, rMax, zFloor, cam),
+        projectPoint3D(rMax, rMax, zFloor - 0.09, cam),
+        projectPoint3D(rMin, rMax, zFloor - 0.09, cam),
+      ],
+      '#c7b89e',
+      '#9c8c72',
+      1
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMax, rMin, zFloor, cam),
+        projectPoint3D(rMax, rMax, zFloor, cam),
+        projectPoint3D(rMax, rMax, zFloor - 0.09, cam),
+        projectPoint3D(rMax, rMin, zFloor - 0.09, cam),
+      ],
+      '#b5a58a',
+      '#9c8c72',
+      1
+    );
+
+    // 2. Back-Left Mailroom Wall (x = rMin) + Oak Wainscot + Pigeonhole Mail Cubbies
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zDado, cam),
+        projectPoint3D(rMin, rMax, zDado, cam),
+        projectPoint3D(rMin, rMax, zWallTop, cam),
+        projectPoint3D(rMin, rMin, zWallTop, cam),
+      ],
+      '#f4ecdc',
+      '#9e8e76',
+      1.3
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zFloor, cam),
+        projectPoint3D(rMin, rMax, zFloor, cam),
+        projectPoint3D(rMin, rMax, zDado, cam),
+        projectPoint3D(rMin, rMin, zDado, cam),
+      ],
+      '#c79c69',
+      '#7c5227',
+      1.2
+    );
+    // Chair-rail molding
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zDado, cam),
+        projectPoint3D(rMin, rMax, zDado, cam),
+        projectPoint3D(rMin, rMax, zDado + 0.08, cam),
+        projectPoint3D(rMin, rMin, zDado + 0.08, cam),
+      ],
+      '#8c5d30',
+      null,
+      0
+    );
+
+    // Pigeonhole Mail-Sorting Cubby Rack on Back-Left Wall
+    const cy0 = rMin + 0.48;
+    const cy1 = rMax - 0.58;
+    const cz0 = 0.88;
+    const cz1 = 2.34;
+    const wxRack = rMin + 0.03;
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(wxRack, cy0, cz0, cam),
+        projectPoint3D(wxRack, cy1, cz0, cam),
+        projectPoint3D(wxRack, cy1, cz1, cam),
+        projectPoint3D(wxRack, cy0, cz1, cam),
+      ],
+      '#7c4f28',
+      '#4a2c11',
+      1.3
+    );
+    const cols = 3;
+    const rows = 2;
+    const cellY = (cy1 - cy0 - 0.16) / cols;
+    const cellZ = (cz1 - cz0 - 0.14) / rows;
+    for (let c = 0; c < cols; c++) {
+      for (let r = 0; r < rows; r++) {
+        const yA = cy0 + 0.08 + c * cellY + 0.03;
+        const yB = yA + cellY - 0.06;
+        const zA = cz0 + 0.07 + r * cellZ + 0.03;
+        const zB = zA + cellZ - 0.06;
+        fillQuad3D(
+          ctx,
+          [
+            projectPoint3D(wxRack + 0.01, yA, zA, cam),
+            projectPoint3D(wxRack + 0.01, yB, zA, cam),
+            projectPoint3D(wxRack + 0.01, yB, zB, cam),
+            projectPoint3D(wxRack + 0.01, yA, zB, cam),
+          ],
+          '#432812',
+          null,
+          0
+        );
+        // Little white / airmail letter stack tucked inside cubby
+        if ((c + r) % 2 === 0 || c === 1) {
+          const mailColor = c === 1 && r === 1 ? '#dbeafe' : '#fffdf8';
+          const stripeColor = (c + r) % 2 === 0 ? '#c8372d' : '#1d4f91';
+          fillQuad3D(
+            ctx,
+            [
+              projectPoint3D(wxRack + 0.02, yA + 0.07, zA + 0.02, cam),
+              projectPoint3D(wxRack + 0.02, yB - 0.1, zA + 0.02, cam),
+              projectPoint3D(wxRack + 0.02, yB - 0.1, zA + (zB - zA) * 0.46, cam),
+              projectPoint3D(wxRack + 0.02, yA + 0.07, zA + (zB - zA) * 0.46, cam),
+            ],
+            mailColor,
+            stripeColor,
+            0.9
+          );
+        }
+      }
+    }
+
+    // 3. Back-Right Sunlit Mailroom Wall (y = rMin) + Mullioned Window + Wall Clock
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zDado, cam),
+        projectPoint3D(rMax, rMin, zDado, cam),
+        projectPoint3D(rMax, rMin, zWallTop, cam),
+        projectPoint3D(rMin, rMin, zWallTop, cam),
+      ],
+      '#fcf7ec',
+      '#9e8e76',
+      1.3
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zFloor, cam),
+        projectPoint3D(rMax, rMin, zFloor, cam),
+        projectPoint3D(rMax, rMin, zDado, cam),
+        projectPoint3D(rMin, rMin, zDado, cam),
+      ],
+      '#d3a976',
+      '#7c5227',
+      1.2
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zDado, cam),
+        projectPoint3D(rMax, rMin, zDado, cam),
+        projectPoint3D(rMax, rMin, zDado + 0.08, cam),
+        projectPoint3D(rMin, rMin, zDado + 0.08, cam),
+      ],
+      '#8c5d30',
+      null,
+      0
+    );
+
+    // Sunlit Post-Office Window
+    const winX0 = rMin + 0.55;
+    const winX1 = Math.min(rMax - 1.45, rMin + 2.45);
+    const winZ0 = 0.92;
+    const winZ1 = 2.44;
+    const wyWin = rMin + 0.03;
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(winX0, wyWin, winZ0, cam),
+        projectPoint3D(winX1, wyWin, winZ0, cam),
+        projectPoint3D(winX1, wyWin, winZ1, cam),
+        projectPoint3D(winX0, wyWin, winZ1, cam),
+      ],
+      '#cce5fb',
+      '#7c4f28',
+      2.2
+    );
+    // Diagonal warm sun-glint across window glass
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(winX0 + 0.12, wyWin + 0.005, winZ1 - 0.1, cam),
+        projectPoint3D(winX0 + 0.62, wyWin + 0.005, winZ1 - 0.1, cam),
+        projectPoint3D(winX1 - 0.15, wyWin + 0.005, winZ0 + 0.1, cam),
+        projectPoint3D(winX1 - 0.65, wyWin + 0.005, winZ0 + 0.1, cam),
+      ],
+      'rgba(255, 255, 255, 0.52)',
+      null,
+      0
+    );
+    // Window cross-mullions
+    const winMidX = (winX0 + winX1) * 0.5;
+    const winMidZ = (winZ0 + winZ1) * 0.5;
+    const mV0 = projectPoint3D(winMidX, wyWin + 0.01, winZ0, cam);
+    const mV1 = projectPoint3D(winMidX, wyWin + 0.01, winZ1, cam);
+    const mH0 = projectPoint3D(winX0, wyWin + 0.01, winMidZ, cam);
+    const mH1 = projectPoint3D(winX1, wyWin + 0.01, winMidZ, cam);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(mV0.sx, mV0.sy);
+    ctx.lineTo(mV1.sx, mV1.sy);
+    ctx.moveTo(mH0.sx, mH0.sy);
+    ctx.lineTo(mH1.sx, mH1.sy);
+    ctx.stroke();
+
+    // Round Post-Office Wall Clock to the right of the window
+    const clkCenter = projectPoint3D(rMax - 0.75, wyWin + 0.02, 1.82, cam);
+    const clkR = Math.max(6, cam.scale * 0.34);
+    ctx.beginPath();
+    ctx.ellipse(clkCenter.sx, clkCenter.sy, clkR * 0.85, clkR, -0.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#fffdf7';
+    ctx.fill();
+    ctx.strokeStyle = '#7c4f28';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.strokeStyle = '#1b2a41';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(clkCenter.sx, clkCenter.sy);
+    ctx.lineTo(clkCenter.sx, clkCenter.sy - clkR * 0.55);
+    ctx.moveTo(clkCenter.sx, clkCenter.sy);
+    ctx.lineTo(clkCenter.sx + clkR * 0.42, clkCenter.sy + clkR * 0.15);
+    ctx.stroke();
+
+    // 4. 3D Oak Postal Sorting Table (Parcels Rest Directly on z = 0 Tabletop!)
+    const tMin = -0.6;
+    const tMax = G - 1 + 0.6;
+    const zApron = -0.16;
+
+    // Soft shadow beneath sorting table on mailroom floor
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(tMin + 0.06, tMin + 0.06, zFloor + 0.01, cam),
+        projectPoint3D(tMax + 0.08, tMin + 0.06, zFloor + 0.01, cam),
+        projectPoint3D(tMax + 0.08, tMax + 0.08, zFloor + 0.01, cam),
+        projectPoint3D(tMin + 0.06, tMax + 0.08, zFloor + 0.01, cam),
+      ],
+      'rgba(27, 42, 65, 0.14)',
+      null,
+      0
+    );
+
+    // Sturdy 3D Oak Table Legs (standing on zFloor = -0.52 up to zApron)
+    const legCorners = [
+      [tMin + 0.1, tMax - 0.1],
+      [tMax - 0.1, tMin + 0.1],
+      [tMax - 0.1, tMax - 0.1],
+    ];
+    ctx.lineCap = 'round';
+    for (const [lx, ly] of legCorners) {
+      const pTop = projectPoint3D(lx, ly, zApron, cam);
+      const pBot = projectPoint3D(lx, ly, zFloor + 0.02, cam);
+      ctx.strokeStyle = '#6e451f';
+      ctx.lineWidth = Math.max(3.5, cam.scale * 0.13);
+      ctx.beginPath();
+      ctx.moveTo(pTop.sx, pTop.sy);
+      ctx.lineTo(pBot.sx, pBot.sy);
+      ctx.stroke();
+    }
+
+    // Table Front-Left & Front-Right 3D Oak Aprons
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(tMin, tMax, zApron, cam),
+        projectPoint3D(tMax, tMax, zApron, cam),
+        projectPoint3D(tMax, tMax, 0, cam),
+        projectPoint3D(tMin, tMax, 0, cam),
+      ],
+      '#b68652',
+      '#6e451f',
+      1.2
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(tMax, tMin, zApron, cam),
+        projectPoint3D(tMax, tMax, zApron, cam),
+        projectPoint3D(tMax, tMax, 0, cam),
+        projectPoint3D(tMax, tMin, 0, cam),
+      ],
+      '#996c3b',
+      '#6e451f',
+      1.2
+    );
+
+    // Oak-Bordered Sorting Tabletop + Inlaid Parcel Sorting Mat (z = 0)
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(tMin, tMin, 0, cam),
+        projectPoint3D(tMax, tMin, 0, cam),
+        projectPoint3D(tMax, tMax, 0, cam),
+        projectPoint3D(tMin, tMax, 0, cam),
+      ],
+      '#d5aa74',
+      '#6e451f',
+      1.5
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(tMin + 0.1, tMin + 0.1, 0.003, cam),
+        projectPoint3D(tMax - 0.1, tMin + 0.1, 0.003, cam),
+        projectPoint3D(tMax - 0.1, tMax - 0.1, 0.003, cam),
+        projectPoint3D(tMin + 0.1, tMax - 0.1, 0.003, cam),
+      ],
+      '#f4ede0',
+      'rgba(124, 79, 40, 0.4)',
+      1
+    );
   }
 
   // 3D Postal Parcel Box with Packing Tape Strip, Shipping Address Label & Postmark Count Seal
@@ -3378,12 +5547,54 @@
       motionAmp = Math.max(0, 1 - revSec * 3.2);
     }
 
+    const padX = 10;
+    const padTop = 10;
+    const padBottom = 10;
+
+    const availW = Math.max(80, w - padX * 2);
+    const availH = Math.max(80, h - padTop - padBottom);
+
+    const G = state.gridSize;
+    let spanUnits = G * 1.36 + 0.65;
+    if (levelId === 'still') {
+      spanUnits = (G + 1.12) * 1.35 + 0.72;
+    } else if (levelId === 'slide') {
+      spanUnits = (G + 1.05) * 1.35 + 0.72;
+    } else if (levelId === 'truck') {
+      spanUnits = (G + 1.55) * 1.38 + 0.85;
+    } else if (levelId === 'ship') {
+      spanUnits = (G + 1.15) * 1.38 + 0.85;
+    } else if (levelId === 'conveyor') {
+      spanUnits = G * 1.56 + 1.4;
+    }
+    const scale = Math.min(availW / spanUnits, availH / (spanUnits * 0.81), 68);
+
+    if (levelId === 'sway' && state.sway) {
+      state.sway.lowerTargetZ = -Math.max(
+        13.5,
+        (0.52 * h + 36) / (COS_PITCH * Math.max(18, scale)) + 4.5 + G * 0.6
+      );
+    }
+
+    if (levelId === 'ship' && state.ship) {
+      const sh = state.ship;
+      sh.chanAng = Math.min(0.28, Math.max(0.19, (h / Math.max(160, w)) * 0.44));
+      const halfViewWorldX = (w * 0.5 + 18) / Math.max(14, scale);
+      const shipHalfWorldX =
+        (G * 0.5 + 2.3) * Math.cos(sh.chanAng) + (G * 0.5 + 1.38) * Math.sin(sh.chanAng);
+      sh.travelHalf = (halfViewWorldX + shipHalfWorldX) / Math.cos(sh.chanAng);
+    }
+
     if (levelId === 'slide') {
       updateSlidingBoxes(nowMs, state.phase === 'playing');
     } else if (levelId === 'ship') {
-      updateShipSplashes(dtSec, tSec);
+      updateShipVoyageAndSplashes(dtSec, tSec, motionAmp);
     } else if (levelId === 'conveyor') {
       updateConveyorBelt(dtSec, tSec, nowMs);
+    } else if (levelId === 'sway') {
+      updateSwayPlatform(dtSec, tSec);
+    } else if (levelId === 'truck') {
+      updateTruckTurns(dtSec);
     }
 
     if (state.rats.length || state.birds.length || state.movers.length) {
@@ -3394,59 +5605,53 @@
     let roll = 0;
     let shakeX = 0;
     let shakeY = 0;
+    let truckBodyRoll = 0;
 
     if (levelId === 'rotate') {
       yaw = BASE_YAW + tSec * 0.65;
     } else if (levelId === 'ship') {
-      // Boat steering/turning gently port & starboard while rolling & heaving on ocean swells
-      yaw =
-        BASE_YAW +
-        (Math.sin(tSec * 0.62) * 0.46 + Math.sin(tSec * 0.27) * 0.18) * motionAmp;
-      roll = (Math.sin(tSec * 1.55) * 0.088 + Math.sin(tSec * 2.7) * 0.024) * motionAmp;
-      shakeX = Math.cos(tSec * 1.15) * 4.5 * motionAmp;
-      shakeY = Math.sin(tSec * 1.85) * 7.5 * motionAmp;
+      // Stationary camera overlooking the harbor channel while the ship sails across and back
+      yaw = 0;
+      roll = 0;
+      shakeX = 0;
+      shakeY = 0;
     } else if (levelId === 'sway') {
-      yaw = BASE_YAW + Math.sin(tSec * 1.35) * 0.62 * motionAmp;
-      roll = Math.sin(tSec * 1.9) * 0.105 * motionAmp;
-      shakeX = Math.sin(tSec * 1.9) * 15 * motionAmp;
+      const sw = state.sway;
+      const amp = (sw ? sw.swingAmp : 1) * motionAmp;
+      const sPend = Math.sin(sw ? sw.swingPhase : 0) * amp;
+      yaw = BASE_YAW + Math.sin(sw ? sw.yawPhase : 0) * 0.28 * amp;
+      roll = sPend * 0.135;
+      shakeX = sPend * 26;
+      shakeY = -sPend * sPend * 5.5;
     } else if (levelId === 'truck') {
-      const u = (tSec % 1.35) / 0.42;
+      const tr = state.truck;
+      const u = (tSec % 1.45) / 0.38;
       const jolt = u < 1 ? Math.sin(u * Math.PI) : 0;
-      roll = (Math.sin(tSec * 7.5) * 0.032 + jolt * 0.055) * motionAmp;
-      shakeX = Math.sin(tSec * 31) * 1.8 * motionAmp;
-      shakeY = (Math.cos(tSec * 27) * 1.8 - jolt * 7.5) * motionAmp;
-      yaw = BASE_YAW + Math.sin(tSec * 1.5) * 0.12 * motionAmp;
+      yaw = tr ? tr.yaw : BASE_YAW;
+      truckBodyRoll = (tr ? tr.bodyRoll3D : 0) * motionAmp;
+      shakeX = Math.sin(tSec * 28) * 1.1 * motionAmp;
+      shakeY = (Math.cos(tSec * 24) * 1.1 - jolt * 4.5) * motionAmp;
     }
-
-    const isLandscape = window.matchMedia('(orientation: landscape) and (min-width: 560px)').matches;
-    const physPadX = isLandscape ? 58 : 22;
-    const physPadY = isLandscape ? 22 : 46;
-    const padX = isQuarter ? physPadY : physPadX;
-    const padTop = isQuarter ? physPadX : physPadY;
-    const padBottom = isQuarter ? physPadX : physPadY;
-
-    const availW = Math.max(80, w - padX * 2);
-    const availH = Math.max(80, h - padTop - padBottom);
-
-    const G = state.gridSize;
-    let spanUnits = G * 1.48 + 1.2;
-    if (levelId === 'ship') {
-      spanUnits = (G + 1.05) * 1.48 + 1.3;
-    } else if (levelId === 'conveyor') {
-      spanUnits = G * 1.72 + 1.9;
-    }
-    const scale = Math.min(availW / spanUnits, availH / (spanUnits * 0.84), 44);
 
     const cam = {
-      cx: (G - 1) / 2,
-      cy: (G - 1) / 2,
+      cx: levelId === 'ship' ? 0 : levelId === 'truck' ? (G - 1) / 2 - 0.38 : (G - 1) / 2,
+      cy: levelId === 'ship' ? 0 : (G - 1) / 2,
+      rollCenterY: (G - 1) / 2,
+      truckBodyRoll,
       cosYaw: Math.cos(yaw),
       sinYaw: Math.sin(yaw),
       cosRoll: Math.cos(roll),
       sinRoll: Math.sin(roll),
       scale,
       ox: w / 2,
-      oy: padTop + availH * 0.56,
+      oy:
+        padTop +
+        availH *
+          (levelId === 'ship'
+            ? 0.55
+            : levelId === 'still' || levelId === 'truck' || levelId === 'slide'
+            ? 0.62
+            : 0.58),
       shakeX,
       shakeY,
     };
@@ -3491,6 +5696,26 @@
         continue;
       }
 
+      if (levelId === 'sway') {
+        if (c.swayFallen) continue;
+        if (c.swayFalling) {
+          const ry = (c.wx - cam.cx) * cam.sinYaw + (c.wy - cam.cy) * cam.cosYaw;
+          const depth = ry * COS_PITCH + (c.wz + 0.5) * SIN_PITCH;
+          renderItems.push({
+            type: 'cube',
+            cubeRef: c,
+            wx: c.wx,
+            wy: c.wy,
+            wz: c.wz,
+            localYaw: c.fallYaw || 0,
+            depth,
+            badge: 0,
+            carrier: null,
+          });
+          continue;
+        }
+      }
+
       const badge = state.phase === 'reveal' && c.order <= revealStep ? c.order : 0;
 
       if (c.carriedBy !== -1) {
@@ -3510,14 +5735,19 @@
         continue;
       }
 
-      const delay = i * 13;
-      const t = Math.max(0, Math.min(1, (elapsedSpawn - delay) / 230));
-      if (t <= 0.01) continue;
+      let spawnLiftZ = 0;
+      if (levelId !== 'ship') {
+        const delay = i * 13;
+        const t = Math.max(0, Math.min(1, (elapsedSpawn - delay) / 230));
+        if (t <= 0.01) continue;
+        const easeOut = 1 - Math.pow(1 - t, 3);
+        spawnLiftZ = (1 - easeOut) * 1.15;
+      }
 
-      const easeOut = 1 - Math.pow(1 - t, 3);
-      const spawnLiftZ = (1 - easeOut) * 1.15;
       const bounceZ = computeCubeBounceZ(c, levelId, tSec, motionAmp);
-      const wz = c.z + spawnLiftZ + bounceZ;
+      const swayPlatformZ = levelId === 'sway' && state.sway ? state.sway.platformZ : 0;
+      const baseZ = levelId === 'ship' ? c.wz : c.z + swayPlatformZ;
+      const wz = baseZ + spawnLiftZ + bounceZ;
 
       const ry = (c.wx - cam.cx) * cam.sinYaw + (c.wy - cam.cy) * cam.cosYaw;
       const depth = ry * COS_PITCH + (wz + 0.5) * SIN_PITCH;
@@ -3528,7 +5758,7 @@
         wx: c.wx,
         wy: c.wy,
         wz,
-        localYaw: 0,
+        localYaw: levelId === 'ship' ? c.shipYaw || 0 : 0,
         depth,
         badge,
         carrier: null,
@@ -3611,19 +5841,20 @@
     }
 
     if (levelId === 'truck') {
-      drawPostalTruckForeground(ctx2d, cam);
+      drawPostalTruckForeground(ctx2d, cam, tSec);
     } else if (levelId === 'ship') {
       drawShipForeground(ctx2d, cam);
     } else if (levelId === 'conveyor') {
       drawConveyorExitHood(ctx2d, cam, 1);
     } else if (levelId === 'sway') {
+      const pZ = state.sway ? state.sway.platformZ : 0;
       const minC = -0.65;
       const maxC = G - 0.35;
-      const frontA = projectPoint3D(maxC, maxC, -0.05, cam);
-      const frontB = projectPoint3D(minC, maxC, -0.05, cam);
-      const apex = projectPoint3D(cam.cx, cam.cy, 4.8, cam);
-      ctx2d.strokeStyle = 'rgba(71, 85, 105, 0.38)';
-      ctx2d.lineWidth = 1.3;
+      const frontA = projectPoint3D(maxC, maxC, pZ - 0.04, cam);
+      const frontB = projectPoint3D(minC, maxC, pZ - 0.04, cam);
+      const apex = { sx: cam.ox + cam.shakeX * 0.14, sy: -36 };
+      ctx2d.strokeStyle = 'rgba(51, 65, 85, 0.5)';
+      ctx2d.lineWidth = 1.5;
       [frontA, frontB].forEach((corner) => {
         ctx2d.beginPath();
         ctx2d.moveTo(corner.sx, corner.sy);
@@ -3639,16 +5870,9 @@
     if (state.phase === 'playing') {
       [1, 2].forEach((p) => {
         const rem = state.players[p].penaltyUntilMs - nowMs;
-        const overlay = p === 1 ? dom.p1Penalty : dom.p2Penalty;
-        const timerTxt = p === 1 ? dom.p1PenaltyTimer : dom.p2PenaltyTimer;
-        if (rem > 0) {
-          overlay.hidden = false;
-          timerTxt.textContent = `Ready in ${(rem / 1000).toFixed(1)}s`;
-        } else if (!overlay.hidden) {
-          overlay.hidden = true;
-          const status = p === 1 ? dom.p1Status : dom.p2Status;
-          status.textContent = defaultStatusText();
-          status.className = 'player-status';
+        const zone = p === 1 ? dom.p1Zone : dom.p2Zone;
+        if (rem <= 0 && zone.classList.contains('is-frozen')) {
+          clearVerdictStamp(p);
         }
       });
     }
@@ -3657,12 +5881,15 @@
     requestAnimationFrame(tick);
   }
 
-  function bindInstantTap(button, handler) {
+  function bindInstantTap(button, handler, playerNum) {
     button.addEventListener(
       'pointerdown',
       (e) => {
         e.preventDefault();
         if (button.disabled || state.phase === 'reveal') return;
+        if (state.phase === 'playing' && playerNum && isPlayerPenalized(playerNum, performance.now())) {
+          return;
+        }
         button.classList.add('pressed');
         handler();
       },
@@ -3688,15 +5915,15 @@
   }
 
   function initEvents() {
-    bindInstantTap(dom.p1Click, () => modifyCount(1, 1, false));
-    bindInstantTap(dom.p1Minus, () => modifyCount(1, -1, false));
-    bindInstantTap(dom.p1Reset, () => modifyCount(1, 0, true));
-    bindInstantTap(dom.p1Lock, () => lockInGuess(1));
+    bindInstantTap(dom.p1Click, () => modifyCount(1, 1, false), 1);
+    bindInstantTap(dom.p1Minus, () => modifyCount(1, -1, false), 1);
+    bindInstantTap(dom.p1Reset, () => modifyCount(1, 0, true), 1);
+    bindInstantTap(dom.p1Lock, () => lockInGuess(1), 1);
 
-    bindInstantTap(dom.p2Click, () => modifyCount(2, 1, false));
-    bindInstantTap(dom.p2Minus, () => modifyCount(2, -1, false));
-    bindInstantTap(dom.p2Reset, () => modifyCount(2, 0, true));
-    bindInstantTap(dom.p2Lock, () => lockInGuess(2));
+    bindInstantTap(dom.p2Click, () => modifyCount(2, 1, false), 2);
+    bindInstantTap(dom.p2Minus, () => modifyCount(2, -1, false), 2);
+    bindInstantTap(dom.p2Reset, () => modifyCount(2, 0, true), 2);
+    bindInstantTap(dom.p2Lock, () => lockInGuess(2), 2);
 
     bindFlipButton(dom.p1Flip, 1);
     bindFlipButton(dom.p2Flip, 2);
@@ -3712,6 +5939,28 @@
       },
       { passive: false }
     );
+
+    let centerTapTimes = [];
+    if (dom.centerStage) {
+      dom.centerStage.addEventListener(
+        'pointerdown',
+        (e) => {
+          if (state.phase !== 'playing' && state.phase !== 'reveal') return;
+          if (!dom.startOverlay.hidden) return;
+          if (e.button && e.button !== 0) return;
+          if (e.target && e.target.closest && e.target.closest('button')) return;
+
+          const now = performance.now();
+          centerTapTimes = centerTapTimes.filter((t) => now - t <= 650);
+          centerTapTimes.push(now);
+          if (centerTapTimes.length >= 3) {
+            centerTapTimes = [];
+            skipCurrentLevel();
+          }
+        },
+        { passive: true }
+      );
+    }
 
     document.querySelectorAll('[data-start-diff]').forEach((btn) => {
       btn.addEventListener('click', () => {

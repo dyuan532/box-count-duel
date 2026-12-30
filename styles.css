@@ -548,22 +548,31 @@ body {
 }
 
 .btn-lock {
+  --stamp-ink: #475569;
+  --stamp-soft: rgba(71, 85, 105, 0.16);
   height: 100%;
   background-color: var(--bg-card);
   color: var(--text-main);
   border: 2px solid var(--border-strong);
   box-shadow: 0 4px 0 var(--border-strong);
-  padding: 6px;
-  gap: 3px;
+  padding: 5px 5px 6px;
+  gap: 2px;
+  justify-content: space-between;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
 }
 
 .p1 .btn-lock:not(:disabled) {
+  --stamp-ink: var(--p1-main);
+  --stamp-soft: rgba(29, 79, 145, 0.18);
   border-color: var(--p1-main);
   color: var(--p1-ink);
   box-shadow: 0 4px 0 rgba(29, 79, 145, 0.28);
 }
 
 .p2 .btn-lock:not(:disabled) {
+  --stamp-ink: var(--p2-main);
+  --stamp-soft: rgba(200, 55, 45, 0.18);
   border-color: var(--p2-main);
   color: var(--p2-ink);
   box-shadow: 0 4px 0 rgba(200, 55, 45, 0.28);
@@ -571,66 +580,123 @@ body {
 
 .btn-lock.pressed,
 .btn-lock:active:not(:disabled) {
-  transform: translateY(3px);
+  transform: translate3d(0, 3px, 0);
   box-shadow: 0 1px 0 var(--border-strong);
 }
 
-.lock-icon {
-  font-size: 1.25rem;
-  line-height: 1;
+.bates-stamp-svg {
+  flex: 1 1 0;
+  width: 100%;
+  max-width: 64px;
+  max-height: 68px;
+  min-height: 0;
+  display: block;
+}
+
+.bates-stamp-svg .mech-plunger,
+.bates-stamp-svg .mech-die {
+  transition: transform 0.07s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn-lock.pressed .bates-stamp-svg .mech-plunger,
+.btn-lock:active:not(:disabled) .bates-stamp-svg .mech-plunger {
+  transform: translateY(4px);
+}
+
+.btn-lock.pressed .bates-stamp-svg .mech-die,
+.btn-lock:active:not(:disabled) .bates-stamp-svg .mech-die {
+  transform: translateY(3.5px);
 }
 
 .lock-text {
-  font-size: 0.75rem;
-  font-weight: 800;
-  letter-spacing: 0.04em;
+  font-size: 0.74rem;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
+  flex-shrink: 0;
 }
 
-/* Light-Mode Postal Rubber-Stamp Miscount Freeze Overlay */
-.penalty-banner {
+/* Frozen Personal UI State + Randomized REJECTED / APPROVED Rubber Ink Stamps */
+.player-zone.is-frozen .btn-tactile {
+  pointer-events: none;
+  opacity: 0.72;
+}
+
+.verdict-stamp-layer {
   position: absolute;
   inset: 0;
   border-radius: var(--radius-lg);
-  background-color: rgba(248, 243, 234, 0.84);
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 10;
-  backdrop-filter: blur(2px);
-  pointer-events: auto;
+  z-index: 14;
+  pointer-events: none;
+  overflow: hidden;
 }
 
-.penalty-banner[hidden] {
+.verdict-stamp-layer[hidden] {
   display: none;
 }
 
-.penalty-stamp {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 8px 16px;
-  border: 2.5px dashed #c8372d;
-  border-radius: 10px;
-  background-color: #fffaf5;
-  transform: rotate(-2deg);
-  box-shadow: 0 4px 12px rgba(200, 55, 45, 0.14);
-}
-
-.penalty-title {
-  font-size: 0.92rem;
+.verdict-stamp {
+  --stamp-x: 0px;
+  --stamp-y: 0px;
+  --stamp-rot: -9deg;
+  position: relative;
+  display: inline-block;
+  padding: 7px 20px;
+  border: 4px solid currentColor;
+  border-radius: 7px;
+  background-color: rgba(255, 251, 243, 0.88);
+  font-size: clamp(1.45rem, 4.6vh, 2.25rem);
   font-weight: 900;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.14em;
+  line-height: 1;
   text-transform: uppercase;
-  color: #b82920;
+  white-space: nowrap;
+  box-shadow: 0 5px 16px rgba(15, 23, 42, 0.18);
+  transform: translate3d(var(--stamp-x), var(--stamp-y), 0) rotate(var(--stamp-rot));
+  opacity: 0.95;
 }
 
-.penalty-timer {
-  font-size: 0.8rem;
-  font-weight: 800;
-  color: #475569;
-  font-variant-numeric: tabular-nums;
+.verdict-stamp::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+.verdict-stamp.is-rejected {
+  color: #b91c1c;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+.verdict-stamp.is-approved {
+  color: #157347;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+@keyframes verdictStampSlam {
+  0% {
+    opacity: 0;
+    transform: translate3d(var(--stamp-x), var(--stamp-y), 0) rotate(var(--stamp-rot)) scale(1.48);
+  }
+  65% {
+    opacity: 0.98;
+    transform: translate3d(var(--stamp-x), var(--stamp-y), 0) rotate(var(--stamp-rot)) scale(0.95);
+  }
+  100% {
+    opacity: 0.95;
+    transform: translate3d(var(--stamp-x), var(--stamp-y), 0) rotate(var(--stamp-rot)) scale(1);
+  }
+}
+
+.verdict-stamp.slamming {
+  animation: verdictStampSlam 0.15s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Center Daylight Mailroom 3D Stage */
@@ -679,68 +745,6 @@ body {
   transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.stage-count-hud {
-  position: absolute;
-  z-index: 6;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 48px;
-  padding: 4px 14px;
-  border-radius: 999px;
-  background-color: var(--bg-card);
-  border: 2px solid var(--border-strong);
-  box-shadow: 0 3px 10px rgba(27, 42, 65, 0.1);
-  pointer-events: none;
-  transition: transform 0.25s ease, opacity 0.2s ease, filter 0.2s ease, border-color 0.2s ease;
-}
-
-.stage-count-hud.p2-hud {
-  top: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  border-color: var(--p2-main);
-}
-
-.stage-count-hud.p2-hud.flipped {
-  transform: translateX(-50%) rotate(180deg);
-}
-
-.stage-count-hud.p1-hud {
-  bottom: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  border-color: var(--p1-main);
-}
-
-.stage-count-hud.p1-hud.flipped {
-  transform: translateX(-50%) rotate(180deg);
-}
-
-.stage-count-hud.hud-grayed {
-  filter: grayscale(100%);
-  opacity: 0.45;
-}
-
-.stage-count-hud.hud-winner {
-  border-color: var(--accent-gold);
-  box-shadow: 0 0 0 2px var(--accent-gold), 0 4px 12px rgba(217, 130, 24, 0.22);
-}
-
-.hud-num {
-  font-size: 1.28rem;
-  line-height: 1;
-  font-weight: 900;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-main);
-  display: inline-block;
-  transition: transform 0.09s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.hud-num.pop {
-  transform: scale(1.26);
-}
-
 .canvas-wrap {
   flex: 1 1 0;
   min-height: 0;
@@ -757,74 +761,230 @@ body {
   display: block;
 }
 
-/* In-Stage Postal Parcel Label Difficulty Picker */
+/* In-Stage Side-of-Mail-Truck Difficulty Selector */
 .stage-start-overlay {
   position: absolute;
   inset: 0;
   z-index: 20;
-  background-color: rgba(243, 237, 226, 0.58);
+  background-color: rgba(243, 237, 226, 0.56);
   backdrop-filter: blur(2.5px);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 10px;
+  padding: 8px;
 }
 
 .stage-start-overlay[hidden] {
   display: none;
 }
 
-.stage-start-card {
-  width: 174px;
-  background-color: #fffdf9;
-  border: 1.5px solid #c6b8a3;
-  border-radius: var(--radius-md);
-  padding: 0 10px 10px;
-  overflow: hidden;
-  box-shadow: 0 10px 26px rgba(27, 42, 65, 0.16);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  text-align: center;
+.stage-start-card.mail-truck {
+  position: relative;
+  width: 262px;
+  max-width: 92%;
+  padding-bottom: 15px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  overflow: visible;
   transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.airmail-bar {
-  height: 6px;
-  margin: 0 -10px 2px;
-  background: repeating-linear-gradient(
-    -45deg,
+.truck-ground-shadow {
+  position: absolute;
+  left: 6px;
+  right: 4px;
+  bottom: 0;
+  height: 12px;
+  border-radius: 999px;
+  background: radial-gradient(ellipse at center, rgba(27, 42, 65, 0.26) 0%, rgba(27, 42, 65, 0) 74%);
+  pointer-events: none;
+}
+
+.truck-chassis {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  filter: drop-shadow(0 8px 16px rgba(27, 42, 65, 0.16));
+}
+
+/* Rear Crimson Tail-Light & Steel Step Bumper */
+.truck-taillight {
+  position: absolute;
+  left: -3px;
+  bottom: 24px;
+  width: 5px;
+  height: 13px;
+  border-radius: 2px 0 0 2px;
+  background-color: #dc2626;
+  border: 1px solid #7f1d1d;
+  z-index: 1;
+}
+
+.truck-rear-bumper {
+  position: absolute;
+  left: -6px;
+  bottom: 5px;
+  width: 8px;
+  height: 10px;
+  border-radius: 2.5px 0 0 2.5px;
+  background-color: #334155;
+  border: 1.3px solid #1e293b;
+  z-index: 4;
+}
+
+/* Corrugated Aluminum Postal Cargo Box Side Panel */
+.truck-cargo {
+  position: relative;
+  z-index: 2;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 132px;
+  background:
+    repeating-linear-gradient(
+      180deg,
+      transparent 0px,
+      transparent 17px,
+      rgba(148, 163, 184, 0.16) 17px,
+      rgba(148, 163, 184, 0.16) 18px
+    ),
+    linear-gradient(0deg, #d5cfc2 0px, #d5cfc2 8px, #f6f3eb 8px, #ffffff 100%);
+  border: 2px solid #526277;
+  border-radius: 8px 4px 0 4px;
+  padding: 9px 10px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+}
+
+.truck-roof-lip {
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  right: -2px;
+  height: 4px;
+  border-radius: 4px 4px 1px 1px;
+  background-color: #eef2f7;
+  border: 1.5px solid #526277;
+  pointer-events: none;
+}
+
+/* Twin Postal Navy & Crimson Livery Stripe (Locked at bottom: 42px..52px to Match Cab SVG!) */
+.truck-cargo-stripe {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 40px;
+  height: 10px;
+  background: linear-gradient(
+    180deg,
     #1d4f91 0px,
-    #1d4f91 8px,
-    #fffdf9 8px,
-    #fffdf9 13px,
-    #c8372d 13px,
-    #c8372d 21px,
-    #fffdf9 21px,
-    #fffdf9 26px
+    #1d4f91 5px,
+    transparent 5px,
+    transparent 7px,
+    #c8372d 7px,
+    #c8372d 10px
   );
-  border-bottom: 1px solid #e2d7c5;
+  opacity: 0.92;
+  pointer-events: none;
 }
 
 .stage-start-heading {
-  font-size: 0.78rem;
+  position: relative;
+  z-index: 2;
+  font-size: 0.76rem;
   font-weight: 900;
   color: var(--text-main);
+  background-color: rgba(255, 253, 248, 0.94);
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  padding: 2px 6px;
   line-height: 1.2;
+  text-align: center;
 }
 
 .stage-start-heading[hidden] {
   display: none;
 }
 
+.truck-diff-stack {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/* Grumman LLV Step-Van Cab Right Profile */
+.truck-cab {
+  position: relative;
+  z-index: 3;
+  width: 76px;
+  height: 124px;
+  margin-left: -2px;
+  flex-shrink: 0;
+}
+
+.truck-cab-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Wheel Arches, Dark Rubber Tires & Steel Hubcaps */
+.truck-wheel-well {
+  position: absolute;
+  bottom: -13px;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background-color: #1e293b;
+  padding: 3px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.6);
+}
+
+.truck-wheel-well.rear {
+  left: 26px;
+}
+
+.truck-wheel-well.front {
+  right: 13px;
+}
+
+.truck-tire {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: radial-gradient(circle at 38% 35%, #374151 0%, #111827 75%);
+  border: 2px solid #0f172a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 4px rgba(15, 23, 42, 0.35);
+}
+
+.truck-hub {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: radial-gradient(circle at 35% 35%, #f8fafc 0%, #cbd5e1 58%, #64748b 100%);
+  border: 1.5px solid #334155;
+}
+
 .btn-diff {
   width: 100%;
   appearance: none;
-  border: none;
-  border-radius: var(--radius-sm);
-  padding: 8px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 7px;
+  padding: 6px 10px;
   font-family: inherit;
-  font-size: 0.85rem;
+  font-size: 0.82rem;
   font-weight: 800;
   color: #ffffff;
   cursor: pointer;
@@ -837,8 +997,8 @@ body {
 }
 
 .postal-icon {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
 }
 
@@ -895,34 +1055,6 @@ body {
     flex: 0.92 1 0;
   }
 
-  .stage-count-hud.p1-hud {
-    left: 10px;
-    bottom: auto;
-    top: 50%;
-    transform: translateY(-50%);
-  }
-
-  .stage-count-hud.p1-hud.flipped {
-    left: 10px;
-    bottom: auto;
-    top: 50%;
-    transform: translateY(-50%) rotate(180deg);
-  }
-
-  .stage-count-hud.p2-hud {
-    left: auto;
-    right: 10px;
-    top: 50%;
-    transform: translateY(-50%);
-  }
-
-  .stage-count-hud.p2-hud.flipped {
-    left: auto;
-    right: 10px;
-    top: 50%;
-    transform: translateY(-50%) rotate(180deg);
-  }
-
   .controls-row {
     display: flex;
     flex-direction: column;
@@ -946,9 +1078,16 @@ body {
 
   .btn-lock {
     order: 3;
-    height: 52px;
-    flex: 0 0 52px;
-    flex-direction: row;
-    gap: 8px;
+    height: 62px;
+    flex: 0 0 62px;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 3px 6px 4px;
+    gap: 1px;
+  }
+
+  .bates-stamp-svg {
+    max-width: 40px;
+    max-height: 40px;
   }
 }

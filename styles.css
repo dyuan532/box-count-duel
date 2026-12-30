@@ -86,6 +86,10 @@ body {
   border-radius: var(--radius-lg);
   padding: 9px 12px 10px;
   position: relative;
+  isolation: isolate;
+  contain: layout paint;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
   box-shadow: 0 2px 6px rgba(27, 42, 65, 0.06);
   transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease;
 }
@@ -101,7 +105,7 @@ body {
 }
 
 .player-zone.flipped {
-  transform: rotate(180deg);
+  transform: rotate(180deg) translate3d(0, 0, 0);
 }
 
 .player-zone.winner-flash {
@@ -298,7 +302,7 @@ body {
   display: grid;
   grid-template-columns: 68px 1fr 86px;
   gap: 10px;
-  margin-top: 6px;
+  margin-top: 11px;
 }
 
 .side-stack {
@@ -352,13 +356,20 @@ body {
   transform: translateY(2px);
 }
 
-/* Primary Giant Clicker */
+/* Primary Giant Hand-Tally Mechanical Clicker (Symmetric Full-Height Odometer) */
 .clicker-pad {
   width: 100%;
   height: 100%;
   min-height: 80px;
   color: #ffffff;
-  padding: 6px 12px;
+  padding: 6px 8px;
+  flex-direction: row;
+  align-items: stretch;
+  justify-content: center;
+  overflow: visible;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
 }
 
 .p1 .clicker-pad {
@@ -373,25 +384,144 @@ body {
 
 .clicker-pad.pressed,
 .clicker-pad:active:not(:disabled) {
-  transform: translateY(4px);
+  transform: translate3d(0, 4px, 0);
   box-shadow: 0 1px 0 transparent;
 }
 
-.clicker-count {
-  font-size: clamp(2.1rem, 6.4vh, 3.4rem);
+/* Top Chrome Plunger (Clipped Strictly Above Collar Bottom so Stem Never Pokes Through) */
+.tally-plunger-wrap {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 21px;
+  padding-top: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.tally-plunger {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  transition: transform 0.05s ease;
+}
+
+.clicker-pad.pressed .tally-plunger,
+.clicker-pad:active:not(:disabled) .tally-plunger {
+  transform: translate3d(0, 5px, 0);
+}
+
+.tally-plunger-cap {
+  display: block;
+  width: 28px;
+  height: 5px;
+  border-radius: 4px 4px 1px 1px;
+  background: linear-gradient(90deg, #cbd5e1 0%, #ffffff 48%, #94a3b8 100%);
+  border: 1px solid #3f4d5e;
+}
+
+.tally-plunger-stem {
+  display: block;
+  width: 12px;
+  height: 10px;
+  background: linear-gradient(90deg, #94a3b8 0%, #f1f5f9 48%, #64748b 100%);
+  border-left: 1px solid #3f4d5e;
+  border-right: 1px solid #3f4d5e;
+}
+
+/* Integrated Metal Neck Connecting Plunger Stem Directly Into Main Bezel */
+.tally-collar {
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 22px;
+  height: 11.5px;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(180deg, #dbe3ee 0%, #e7edf4 100%);
+  border-top: 1.5px solid #3f4d5e;
+  border-left: 1.5px solid #3f4d5e;
+  border-right: 1.5px solid #3f4d5e;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Symmetric Full-Height Brushed-Chrome Odometer Bezel */
+.tally-bezel {
+  position: relative;
+  overflow: visible;
+  flex: 1 1 0;
+  max-width: 235px;
+  height: 100%;
+  min-height: 0;
+  padding: 4px 6px;
+  border-radius: 9px;
+  background: linear-gradient(180deg, #e7edf4 0%, #c1cddb 48%, #93a3b5 100%);
+  border: 1.5px solid #3f4d5e;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.85), 0 2px 4px rgba(15, 23, 42, 0.28);
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.odo-slot {
+  flex: 1 1 0;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  contain: layout paint;
+  isolation: isolate;
+  transform: translateZ(0);
+  border-radius: 5px;
+  position: relative;
+  z-index: 3;
+  background: linear-gradient(
+    180deg,
+    #181e26 0%,
+    #d8d1c2 13%,
+    #faf8f2 30%,
+    #ffffff 50%,
+    #faf8f2 70%,
+    #d2cab8 87%,
+    #181e26 100%
+  );
+  box-shadow: inset 0 4px 6px rgba(0, 0, 0, 0.48), inset 0 -4px 6px rgba(0, 0, 0, 0.48),
+    0 0 0 1px rgba(15, 23, 42, 0.35);
+}
+
+.odo-strip {
+  width: 100%;
+  height: 1000%;
+  display: flex;
+  flex-direction: column;
+  transform: translate3d(0, 0%, 0);
+  backface-visibility: hidden;
+  transition: transform 0.21s cubic-bezier(0.22, 1.22, 0.36, 1);
+}
+
+.odo-digit {
+  flex: 0 0 10%;
+  height: 10%;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: clamp(2.45rem, 10.2vh, 4.7rem);
   line-height: 1;
   font-weight: 900;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.04em;
+  color: #111b2b;
 }
 
-.clicker-hint {
-  font-size: 0.74rem;
-  font-weight: 800;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-  opacity: 0.9;
-  margin-top: 4px;
+.odo-slot.is-leading-zero .odo-digit {
+  color: #8b95a5;
 }
 
 /* Secondary Buttons (-1, Zero, Lock) */
@@ -801,6 +931,10 @@ body {
   .clicker-pad {
     order: 1;
     flex: 1 1 0;
+  }
+
+  .odo-digit {
+    font-size: clamp(2.5rem, 15vh, 5rem);
   }
 
   .side-stack {

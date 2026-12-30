@@ -164,16 +164,20 @@
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    const baseFreq = playerNum === 1 ? 330 : 415;
-    const step = Math.min(count, 26) * 11;
+    const pitchLift = Math.min(count, 26) * 8;
+    const startFreq = isMinus
+      ? 680
+      : (playerNum === 1 ? 1420 : 1580) + pitchLift;
+    const endFreq = isMinus ? 210 : playerNum === 1 ? 410 : 460;
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(isMinus ? baseFreq * 0.75 : baseFreq + step, now);
-    gain.gain.setValueAtTime(0.085, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.036);
+    gain.gain.setValueAtTime(0.15, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.042);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.06);
+    osc.stop(now + 0.045);
   }
 
   function playResultChime(success) {
@@ -1590,6 +1594,12 @@
     p2Status: document.getElementById('p2-status'),
     p1Count: document.getElementById('p1-count'),
     p2Count: document.getElementById('p2-count'),
+    p1OdoTens: document.getElementById('p1-odo-tens'),
+    p1OdoOnes: document.getElementById('p1-odo-ones'),
+    p1OdoTensSlot: document.getElementById('p1-odo-tens-slot'),
+    p2OdoTens: document.getElementById('p2-odo-tens'),
+    p2OdoOnes: document.getElementById('p2-odo-ones'),
+    p2OdoTensSlot: document.getElementById('p2-odo-tens-slot'),
     p1Flip: document.getElementById('p1-flip'),
     p2Flip: document.getElementById('p2-flip'),
 
@@ -1625,7 +1635,7 @@
   }
 
   function defaultStatusText() {
-    return state.round > 0 ? `R${state.round}/${state.totalRounds}` : 'Ready';
+    return '';
   }
 
   function popStageNumber(playerNum) {
@@ -1635,13 +1645,41 @@
     el._popTimer = setTimeout(() => el.classList.remove('pop'), 110);
   }
 
+  function syncOdometerDrums(countVal, tensEl, onesEl, tensSlotEl) {
+    if (!tensEl || !onesEl) return;
+    const clamped = Math.max(0, Math.min(99, countVal));
+    const tens = Math.floor(clamped / 10);
+    const ones = clamped % 10;
+    if (tensEl._lastDigit !== tens) {
+      tensEl._lastDigit = tens;
+      tensEl.style.transform = `translate3d(0, -${tens * 10}%, 0)`;
+      if (tensSlotEl) {
+        tensSlotEl.classList.toggle('is-leading-zero', tens === 0);
+      }
+    }
+    if (onesEl._lastDigit !== ones) {
+      onesEl._lastDigit = ones;
+      onesEl.style.transform = `translate3d(0, -${ones * 10}%, 0)`;
+    }
+  }
+
+  function syncSinglePlayerCount(playerNum) {
+    const n = state.players[playerNum].count;
+    const c = String(n);
+    if (playerNum === 1) {
+      if (dom.p1Count.textContent !== c) dom.p1Count.textContent = c;
+      if (dom.p1StageNum.textContent !== c) dom.p1StageNum.textContent = c;
+      syncOdometerDrums(n, dom.p1OdoTens, dom.p1OdoOnes, dom.p1OdoTensSlot);
+    } else {
+      if (dom.p2Count.textContent !== c) dom.p2Count.textContent = c;
+      if (dom.p2StageNum.textContent !== c) dom.p2StageNum.textContent = c;
+      syncOdometerDrums(n, dom.p2OdoTens, dom.p2OdoOnes, dom.p2OdoTensSlot);
+    }
+  }
+
   function syncPlayerUI() {
-    const c1 = String(state.players[1].count);
-    const c2 = String(state.players[2].count);
-    dom.p1Count.textContent = c1;
-    dom.p2Count.textContent = c2;
-    dom.p1StageNum.textContent = c1;
-    dom.p2StageNum.textContent = c2;
+    syncSinglePlayerCount(1);
+    syncSinglePlayerCount(2);
 
     dom.p1Zone.classList.toggle('flipped', state.players[1].flipped);
     dom.p1StageHud.classList.toggle('flipped', state.players[1].flipped);
@@ -1728,9 +1766,9 @@
   }
 
   function modifyCount(playerNum, delta, resetToZero) {
-    if (state.phase !== 'playing') return;
+    if (state.phase === 'reveal') return;
     const now = performance.now();
-    if (isPlayerPenalized(playerNum, now)) return;
+    if (state.phase === 'playing' && isPlayerPenalized(playerNum, now)) return;
 
     const player = state.players[playerNum];
     const prev = player.count;
@@ -1743,7 +1781,7 @@
     if (player.count !== prev || resetToZero) {
       playClickTone(playerNum, player.count, delta < 0 || resetToZero);
       pulseHaptic(10);
-      syncPlayerUI();
+      syncSinglePlayerCount(playerNum);
       popStageNumber(playerNum);
     }
   }
@@ -3624,7 +3662,7 @@
       'pointerdown',
       (e) => {
         e.preventDefault();
-        if (button.disabled || state.phase !== 'playing') return;
+        if (button.disabled || state.phase === 'reveal') return;
         button.classList.add('pressed');
         handler();
       },
@@ -3682,7 +3720,7 @@
     });
 
     window.addEventListener('keydown', (e) => {
-      if (e.repeat || state.phase !== 'playing' || !dom.startOverlay.hidden) return;
+      if (e.repeat || state.phase === 'reveal') return;
       switch (e.key.toLowerCase()) {
         case 'w':
         case ' ':

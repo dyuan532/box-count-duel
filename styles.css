@@ -1,0 +1,820 @@
+/* Parcel Count Duel — Daylight Postal Mailroom & Flip Scoreboard Design System */
+:root {
+  color-scheme: light;
+  --bg-surface: #f3ede2;
+  --bg-stage-top: #f4f8fc;
+  --bg-stage-bot: #e6eef6;
+  --bg-card: #ffffff;
+  --bg-paper: #faf6ee;
+  --border-subtle: #d6cbb9;
+  --border-strong: #bcaea0;
+  --text-main: #1b2a41;
+  --text-muted: #5c6b7e;
+
+  /* Player 1 — Postal Eagle Navy Blue */
+  --p1-main: #1d4f91;
+  --p1-shadow: #123463;
+  --p1-soft: #f5f8fd;
+  --p1-border: #b6cbe6;
+  --p1-ink: #123566;
+
+  /* Player 2 — Postage Stamp Crimson */
+  --p2-main: #c8372d;
+  --p2-shadow: #8c2019;
+  --p2-soft: #fdf6f5;
+  --p2-border: #e8bdb9;
+  --p2-ink: #8a1f18;
+
+  --accent-gold: #d98218;
+  --status-err: #c8372d;
+
+  --radius-lg: 18px;
+  --radius-md: 13px;
+  --radius-sm: 9px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-surface);
+  color: var(--text-main);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.game-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  max-width: 100vw;
+  padding: env(safe-area-inset-top, 6px) env(safe-area-inset-right, 8px)
+    env(safe-area-inset-bottom, 6px) env(safe-area-inset-left, 8px);
+  gap: 8px;
+}
+
+/* Player Parcel Zones */
+.player-zone {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border-radius: var(--radius-lg);
+  padding: 9px 12px 10px;
+  position: relative;
+  box-shadow: 0 2px 6px rgba(27, 42, 65, 0.06);
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease;
+}
+
+.player-zone.p1 {
+  background-color: var(--p1-soft);
+  border: 2px solid var(--p1-border);
+}
+
+.player-zone.p2 {
+  background-color: var(--p2-soft);
+  border: 2px solid var(--p2-border);
+}
+
+.player-zone.flipped {
+  transform: rotate(180deg);
+}
+
+.player-zone.winner-flash {
+  box-shadow: inset 0 0 0 3px var(--accent-gold), 0 3px 10px rgba(217, 130, 24, 0.2);
+}
+
+/* Player Header Bar */
+.player-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.player-badge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.postal-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-weight: 900;
+  font-size: 0.76rem;
+  letter-spacing: 0.05em;
+  color: #ffffff;
+}
+
+.postal-tag.p1-tag {
+  background-color: var(--p1-main);
+}
+
+.postal-tag.p2-tag {
+  background-color: var(--p2-main);
+}
+
+/* Tabletop Mechanical Flip Scoreboard UI */
+.score-pips {
+  display: inline-flex;
+  align-items: center;
+}
+
+.flip-scoreboard {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px 2px;
+  border-radius: 7px;
+  background-color: #e6ded0;
+  border: 1px solid #c6bba8;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.7), 0 1px 2px rgba(27, 42, 65, 0.1);
+}
+
+.flip-sep {
+  font-size: 0.74rem;
+  font-weight: 900;
+  color: #6b5e4c;
+  line-height: 1;
+  padding: 0 1px;
+}
+
+.flip-card {
+  position: relative;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-size: 0.84rem;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  box-shadow: 0 2px 0 rgba(15, 23, 42, 0.28);
+  transform-origin: center center;
+  backface-visibility: hidden;
+}
+
+.flip-card.p1-card {
+  background: linear-gradient(180deg, #17427a 0%, #17427a 49%, #2159a3 51%, #2159a3 100%);
+  border: 1px solid #102e57;
+}
+
+.flip-card.p2-card {
+  background: linear-gradient(180deg, #ad2c23 0%, #ad2c23 49%, #d13d33 51%, #d13d33 100%);
+  border: 1px solid #7d1b14;
+}
+
+/* Split-flap center horizontal seam */
+.flip-card::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background-color: rgba(10, 15, 28, 0.45);
+  pointer-events: none;
+}
+
+/* Top binder rings on each flip card */
+.flip-rings {
+  position: absolute;
+  top: -3px;
+  left: 5px;
+  right: 5px;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.flip-rings i {
+  display: block;
+  width: 3px;
+  height: 5px;
+  border-radius: 2px;
+  background-color: #f8fafc;
+  border: 1px solid #64748b;
+}
+
+.flip-digit {
+  position: relative;
+  z-index: 1;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.28);
+}
+
+@keyframes flipCardTurn {
+  0% {
+    transform: perspective(160px) rotateX(0deg);
+  }
+  45% {
+    transform: perspective(160px) rotateX(-88deg);
+  }
+  55% {
+    transform: perspective(160px) rotateX(75deg);
+  }
+  100% {
+    transform: perspective(160px) rotateX(0deg);
+  }
+}
+
+.flip-card.flipping {
+  animation: flipCardTurn 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.player-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-flip-mini {
+  appearance: none;
+  background-color: var(--bg-card);
+  color: var(--text-main);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 800;
+  cursor: pointer;
+  line-height: 1.2;
+  box-shadow: 0 1px 2px rgba(27, 42, 65, 0.06);
+  touch-action: manipulation;
+}
+
+.btn-flip-mini:active {
+  transform: scale(0.94);
+}
+
+.player-status {
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.player-status.penalty {
+  color: var(--status-err);
+}
+
+/* Controls Grid inside Each Player Side */
+.controls-row {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 68px 1fr 86px;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.side-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.btn-tactile {
+  appearance: none;
+  border: none;
+  cursor: pointer;
+  border-radius: var(--radius-md);
+  font-family: inherit;
+  font-weight: 800;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  touch-action: none;
+  transition: transform 0.05s ease, box-shadow 0.05s ease, opacity 0.15s ease;
+}
+
+.btn-tactile:disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+}
+
+.player-zone.reveal-locked .btn-tactile {
+  pointer-events: none;
+}
+
+.player-zone.grayed-out .clicker-pad {
+  background-color: #9ba3af !important;
+  box-shadow: 0 2px 0 #747c87 !important;
+  color: rgba(255, 255, 255, 0.86);
+  filter: grayscale(100%);
+  opacity: 0.52;
+  transform: translateY(3px);
+}
+
+.player-zone.grayed-out .btn-sub,
+.player-zone.grayed-out .btn-lock {
+  filter: grayscale(100%);
+  opacity: 0.44;
+  border-color: var(--border-subtle) !important;
+  color: var(--text-muted) !important;
+  box-shadow: 0 1px 0 var(--border-subtle) !important;
+  transform: translateY(2px);
+}
+
+/* Primary Giant Clicker */
+.clicker-pad {
+  width: 100%;
+  height: 100%;
+  min-height: 80px;
+  color: #ffffff;
+  padding: 6px 12px;
+}
+
+.p1 .clicker-pad {
+  background-color: var(--p1-main);
+  box-shadow: 0 5px 0 var(--p1-shadow);
+}
+
+.p2 .clicker-pad {
+  background-color: var(--p2-main);
+  box-shadow: 0 5px 0 var(--p2-shadow);
+}
+
+.clicker-pad.pressed,
+.clicker-pad:active:not(:disabled) {
+  transform: translateY(4px);
+  box-shadow: 0 1px 0 transparent;
+}
+
+.clicker-count {
+  font-size: clamp(2.1rem, 6.4vh, 3.4rem);
+  line-height: 1;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+
+.clicker-hint {
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  opacity: 0.9;
+  margin-top: 4px;
+}
+
+/* Secondary Buttons (-1, Zero, Lock) */
+.btn-sub {
+  flex: 1 1 0;
+  background-color: var(--bg-card);
+  color: var(--text-main);
+  border: 1.5px solid var(--border-strong);
+  box-shadow: 0 3px 0 var(--border-strong);
+  font-size: 0.95rem;
+}
+
+.btn-sub.pressed,
+.btn-sub:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--border-strong);
+}
+
+.btn-sub .sub-label {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.btn-lock {
+  height: 100%;
+  background-color: var(--bg-card);
+  color: var(--text-main);
+  border: 2px solid var(--border-strong);
+  box-shadow: 0 4px 0 var(--border-strong);
+  padding: 6px;
+  gap: 3px;
+}
+
+.p1 .btn-lock:not(:disabled) {
+  border-color: var(--p1-main);
+  color: var(--p1-ink);
+  box-shadow: 0 4px 0 rgba(29, 79, 145, 0.28);
+}
+
+.p2 .btn-lock:not(:disabled) {
+  border-color: var(--p2-main);
+  color: var(--p2-ink);
+  box-shadow: 0 4px 0 rgba(200, 55, 45, 0.28);
+}
+
+.btn-lock.pressed,
+.btn-lock:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 var(--border-strong);
+}
+
+.lock-icon {
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.lock-text {
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Light-Mode Postal Rubber-Stamp Miscount Freeze Overlay */
+.penalty-banner {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-lg);
+  background-color: rgba(248, 243, 234, 0.84);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10;
+  backdrop-filter: blur(2px);
+  pointer-events: auto;
+}
+
+.penalty-banner[hidden] {
+  display: none;
+}
+
+.penalty-stamp {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 16px;
+  border: 2.5px dashed #c8372d;
+  border-radius: 10px;
+  background-color: #fffaf5;
+  transform: rotate(-2deg);
+  box-shadow: 0 4px 12px rgba(200, 55, 45, 0.14);
+}
+
+.penalty-title {
+  font-size: 0.92rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #b82920;
+}
+
+.penalty-timer {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Center Daylight Mailroom 3D Stage */
+.center-stage {
+  flex: 1.45 1 0;
+  min-height: 200px;
+  background: linear-gradient(180deg, var(--bg-stage-top) 0%, var(--bg-stage-bot) 100%);
+  border: 2px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+/* 4-Way Center Flip Button */
+.btn-center-flip {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 26;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  appearance: none;
+  background-color: var(--bg-card);
+  color: var(--text-main);
+  border: 1.5px solid var(--border-strong);
+  box-shadow: 0 2px 6px rgba(27, 42, 65, 0.1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.92rem;
+  font-weight: 900;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.btn-center-flip:active {
+  transform: scale(0.92);
+}
+
+.center-flip-icon {
+  display: inline-block;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage-count-hud {
+  position: absolute;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  padding: 4px 14px;
+  border-radius: 999px;
+  background-color: var(--bg-card);
+  border: 2px solid var(--border-strong);
+  box-shadow: 0 3px 10px rgba(27, 42, 65, 0.1);
+  pointer-events: none;
+  transition: transform 0.25s ease, opacity 0.2s ease, filter 0.2s ease, border-color 0.2s ease;
+}
+
+.stage-count-hud.p2-hud {
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-color: var(--p2-main);
+}
+
+.stage-count-hud.p2-hud.flipped {
+  transform: translateX(-50%) rotate(180deg);
+}
+
+.stage-count-hud.p1-hud {
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-color: var(--p1-main);
+}
+
+.stage-count-hud.p1-hud.flipped {
+  transform: translateX(-50%) rotate(180deg);
+}
+
+.stage-count-hud.hud-grayed {
+  filter: grayscale(100%);
+  opacity: 0.45;
+}
+
+.stage-count-hud.hud-winner {
+  border-color: var(--accent-gold);
+  box-shadow: 0 0 0 2px var(--accent-gold), 0 4px 12px rgba(217, 130, 24, 0.22);
+}
+
+.hud-num {
+  font-size: 1.28rem;
+  line-height: 1;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-main);
+  display: inline-block;
+  transition: transform 0.09s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hud-num.pop {
+  transform: scale(1.26);
+}
+
+.canvas-wrap {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#cube-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* In-Stage Postal Parcel Label Difficulty Picker */
+.stage-start-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background-color: rgba(243, 237, 226, 0.58);
+  backdrop-filter: blur(2.5px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+}
+
+.stage-start-overlay[hidden] {
+  display: none;
+}
+
+.stage-start-card {
+  width: 174px;
+  background-color: #fffdf9;
+  border: 1.5px solid #c6b8a3;
+  border-radius: var(--radius-md);
+  padding: 0 10px 10px;
+  overflow: hidden;
+  box-shadow: 0 10px 26px rgba(27, 42, 65, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  text-align: center;
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.airmail-bar {
+  height: 6px;
+  margin: 0 -10px 2px;
+  background: repeating-linear-gradient(
+    -45deg,
+    #1d4f91 0px,
+    #1d4f91 8px,
+    #fffdf9 8px,
+    #fffdf9 13px,
+    #c8372d 13px,
+    #c8372d 21px,
+    #fffdf9 21px,
+    #fffdf9 26px
+  );
+  border-bottom: 1px solid #e2d7c5;
+}
+
+.stage-start-heading {
+  font-size: 0.78rem;
+  font-weight: 900;
+  color: var(--text-main);
+  line-height: 1.2;
+}
+
+.stage-start-heading[hidden] {
+  display: none;
+}
+
+.btn-diff {
+  width: 100%;
+  appearance: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 8px 11px;
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 800;
+  color: #ffffff;
+  cursor: pointer;
+  letter-spacing: 0.02em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  touch-action: manipulation;
+}
+
+.postal-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.btn-diff.easy {
+  background-color: #257a5a;
+  box-shadow: 0 3px 0 #17523b;
+}
+
+.btn-diff.medium {
+  background-color: var(--p1-main);
+  box-shadow: 0 3px 0 var(--p1-shadow);
+}
+
+.btn-diff.hard {
+  background-color: var(--p2-main);
+  box-shadow: 0 3px 0 var(--p2-shadow);
+}
+
+.btn-diff:active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.2);
+}
+
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
+.shake {
+  animation: shake 0.28s ease;
+}
+
+/* Landscape Layout: Left Clicker | Center Parcels | Right Clicker */
+@media (orientation: landscape) and (min-width: 560px) {
+  .game-shell {
+    flex-direction: row;
+  }
+
+  .player-zone.p1 {
+    order: 1;
+    flex: 0.92 1 0;
+  }
+
+  .center-stage {
+    order: 2;
+    flex: 1.45 1 0;
+  }
+
+  .player-zone.p2 {
+    order: 3;
+    flex: 0.92 1 0;
+  }
+
+  .stage-count-hud.p1-hud {
+    left: 10px;
+    bottom: auto;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+
+  .stage-count-hud.p1-hud.flipped {
+    left: 10px;
+    bottom: auto;
+    top: 50%;
+    transform: translateY(-50%) rotate(180deg);
+  }
+
+  .stage-count-hud.p2-hud {
+    left: auto;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+
+  .stage-count-hud.p2-hud.flipped {
+    left: auto;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%) rotate(180deg);
+  }
+
+  .controls-row {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .clicker-pad {
+    order: 1;
+    flex: 1 1 0;
+  }
+
+  .side-stack {
+    order: 2;
+    flex-direction: row;
+    height: 46px;
+    flex: 0 0 46px;
+  }
+
+  .btn-lock {
+    order: 3;
+    height: 52px;
+    flex: 0 0 52px;
+    flex-direction: row;
+    gap: 8px;
+  }
+}

@@ -1,5 +1,5 @@
 /**
- * Cube Count Duel — 2-Player Local Phone Game Engine
+ * Box Counter Duel — 2-Player Local Phone Game Engine
  * - Plays ALL 8 distinct levels TWICE each (16 rounds total) — never stops early
  * - Birds swoop & perch on the Swinging Crane Pallet ('sway') rounds
  * - Rats scurry around the floor on the Human Movers ('carriers') rounds
@@ -532,7 +532,7 @@
     }
   }
 
-  // 0. Quiet Mail-Van Pull-Away Sound when Difficulty Is Selected (~0.68s gentle purr & tire roll-off)
+  // 0. Mail-Van Pull-Away Sound when Difficulty Is Selected (~0.72s warm purr, exhaust puff & tire roll-off)
   function playVanDriveAwaySound() {
     if (state.muted) return;
     const ctx = ensureAudio();
@@ -541,7 +541,7 @@
     const trigger = () => {
       if (state.muted || !ctx || ctx.state !== 'running') return;
       const now = ctx.currentTime;
-      const dur = 0.68;
+      const dur = 0.72;
       let out = getAudioDestination(ctx);
 
       if (typeof ctx.createStereoPanner === 'function') {
@@ -552,49 +552,52 @@
         out = pan;
       }
 
-      // Soft warm low-passed engine pull-away purr
+      // Initial tailpipe exhaust chuff as van accelerates
+      fireNoiseTransient(ctx, out, now + 0.015, 0.06, 'bandpass', 290, 1.3, 0.075);
+
+      // Warm low-passed engine pull-away purr
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(190, now);
-      lp.frequency.linearRampToValueAtTime(280, now + 0.34);
-      lp.frequency.linearRampToValueAtTime(170, now + dur);
+      lp.frequency.setValueAtTime(250, now);
+      lp.frequency.linearRampToValueAtTime(420, now + 0.36);
+      lp.frequency.linearRampToValueAtTime(230, now + dur);
 
       const engGain = ctx.createGain();
-      engGain.gain.setValueAtTime(0.0004, now);
-      engGain.gain.linearRampToValueAtTime(0.026, now + 0.11);
-      engGain.gain.setValueAtTime(0.024, now + 0.28);
-      engGain.gain.exponentialRampToValueAtTime(0.0004, now + dur);
+      engGain.gain.setValueAtTime(0.0005, now);
+      engGain.gain.linearRampToValueAtTime(0.095, now + 0.1);
+      engGain.gain.setValueAtTime(0.082, now + 0.3);
+      engGain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
 
       const osc1 = ctx.createOscillator();
       const osc2 = ctx.createOscillator();
       osc1.type = 'triangle';
       osc2.type = 'sawtooth';
       osc1.frequency.setValueAtTime(64, now);
-      osc1.frequency.exponentialRampToValueAtTime(106, now + dur * 0.85);
+      osc1.frequency.exponentialRampToValueAtTime(108, now + dur * 0.85);
       osc2.frequency.setValueAtTime(128, now);
-      osc2.frequency.exponentialRampToValueAtTime(212, now + dur * 0.85);
+      osc2.frequency.exponentialRampToValueAtTime(216, now + dur * 0.85);
 
       const g2 = ctx.createGain();
-      g2.gain.setValueAtTime(0.32, now);
+      g2.gain.setValueAtTime(0.36, now);
       osc1.connect(lp);
       osc2.connect(g2);
       g2.connect(lp);
       lp.connect(engGain);
       engGain.connect(out);
 
-      // Whisper-quiet tire & tailpipe puff roll-off
+      // Tire & tailpipe roll-off
       const tireSrc = ctx.createBufferSource();
       tireSrc.buffer = getLoopNoiseBuffer(ctx);
       tireSrc.loop = true;
       const tireBp = ctx.createBiquadFilter();
       tireBp.type = 'bandpass';
-      tireBp.frequency.setValueAtTime(320, now);
-      tireBp.frequency.linearRampToValueAtTime(520, now + dur * 0.8);
+      tireBp.frequency.setValueAtTime(340, now);
+      tireBp.frequency.linearRampToValueAtTime(560, now + dur * 0.8);
       tireBp.Q.setValueAtTime(1.2, now);
       const tireGain = ctx.createGain();
-      tireGain.gain.setValueAtTime(0.0003, now);
-      tireGain.gain.linearRampToValueAtTime(0.015, now + 0.14);
-      tireGain.gain.exponentialRampToValueAtTime(0.0003, now + dur);
+      tireGain.gain.setValueAtTime(0.0004, now);
+      tireGain.gain.linearRampToValueAtTime(0.055, now + 0.13);
+      tireGain.gain.exponentialRampToValueAtTime(0.0004, now + dur);
 
       tireSrc.connect(tireBp);
       tireBp.connect(tireGain);
@@ -3715,7 +3718,7 @@
   }
 
   function startMatchWithDifficulty(diffKey) {
-    if (state.vanDrivingOff) return;
+    if (state.vanDrivingOff || (dom.startOverlay && dom.startOverlay.hidden)) return;
     clearPendingRevealTimer();
     clearVanDriveOffTimer();
 
@@ -4942,19 +4945,23 @@
       null,
       0
     );
-    // Cleanly mask any box corners extending below the front cutaway slab edge
+    // Erase any deep-falling box pixels below the front cutaway floor slab back to transparent canvas
     const slabFL0 = projectPoint3D(xCh0 - 0.1, fY1, zFloor - 0.12, cam);
     const slabFC = projectPoint3D(fX1, fY1, zFloor - 0.12, cam);
     const slabFR1 = projectPoint3D(fX1, yCh0 - 0.05, zFloor - 0.12, cam);
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
     ctx.beginPath();
     ctx.moveTo(slabFL0.sx, slabFL0.sy);
     ctx.lineTo(slabFC.sx, slabFC.sy);
     ctx.lineTo(slabFR1.sx, slabFR1.sy);
-    ctx.lineTo(slabFR1.sx, slabFR1.sy + 180);
-    ctx.lineTo(slabFL0.sx, slabFL0.sy + 180);
+    ctx.lineTo(slabFR1.sx, slabFR1.sy + 220);
+    ctx.lineTo(slabFC.sx, slabFC.sy + 220);
+    ctx.lineTo(slabFL0.sx, slabFL0.sy + 220);
     ctx.closePath();
-    ctx.fillStyle = '#f3ede2';
+    ctx.fillStyle = '#000000';
     ctx.fill();
+    ctx.restore();
 
     // Restore front cutaway floor slab edges in front of the chute
     fillQuad3D(
@@ -8860,10 +8867,11 @@
       dom.centerStage.addEventListener(
         'pointerdown',
         (e) => {
+          if (e.target && e.target.closest && e.target.closest('button')) return;
+          e.preventDefault();
           if (state.phase !== 'playing' && state.phase !== 'reveal') return;
           if (!dom.startOverlay.hidden) return;
           if (e.button && e.button !== 0) return;
-          if (e.target && e.target.closest && e.target.closest('button')) return;
 
           const now = performance.now();
           centerTapTimes = centerTapTimes.filter((t) => now - t <= 650);
@@ -8873,15 +8881,54 @@
             skipCurrentLevel();
           }
         },
-        { passive: true }
+        { passive: false }
       );
     }
 
     document.querySelectorAll('[data-start-diff]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        startMatchWithDifficulty(btn.getAttribute('data-start-diff'));
+      const diff = btn.getAttribute('data-start-diff');
+      btn.addEventListener(
+        'pointerdown',
+        (e) => {
+          if (e.button && e.button !== 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          startMatchWithDifficulty(diff);
+        },
+        { passive: false }
+      );
+      btn.addEventListener('click', (e) => {
+        if (e.detail === 0) {
+          startMatchWithDifficulty(diff);
+        } else {
+          e.preventDefault();
+        }
       });
     });
+
+    // Lock out mobile double-tap-to-zoom and pinch-zoom (iOS Safari ignores viewport user-scalable=no)
+    // Safe for 2-player multi-touch because every interactive control triggers directly on pointerdown.
+    const preventBrowserZoom = (e) => {
+      if (e.cancelable !== false) e.preventDefault();
+    };
+    document.addEventListener('dblclick', preventBrowserZoom, { passive: false });
+    document.addEventListener('gesturestart', preventBrowserZoom, { passive: false });
+    document.addEventListener('gesturechange', preventBrowserZoom, { passive: false });
+    document.addEventListener('gestureend', preventBrowserZoom, { passive: false });
+    document.addEventListener('touchmove', preventBrowserZoom, { passive: false });
+
+    let lastTouchEndMs = 0;
+    document.addEventListener(
+      'touchend',
+      (e) => {
+        const now = performance.now();
+        if (now - lastTouchEndMs <= 400 && e.cancelable !== false) {
+          e.preventDefault();
+        }
+        lastTouchEndMs = now;
+      },
+      { passive: false }
+    );
 
     window.addEventListener('keydown', (e) => {
       if (e.repeat || state.phase === 'reveal') return;

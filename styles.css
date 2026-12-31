@@ -1,4 +1,4 @@
-/* Parcel Count Duel — Daylight Postal Mailroom & Flip Scoreboard Design System */
+/* Box Counter Duel — Daylight Postal Mailroom & Flip Scoreboard Design System */
 :root {
   color-scheme: light;
   --bg-surface: #f3ede2;
@@ -40,6 +40,7 @@
   margin: 0;
   padding: 0;
   -webkit-tap-highlight-color: transparent;
+  touch-action: none;
 }
 
 html,
@@ -277,7 +278,7 @@ body {
   cursor: pointer;
   line-height: 1.2;
   box-shadow: 0 1px 2px rgba(27, 42, 65, 0.06);
-  touch-action: manipulation;
+  touch-action: none;
 }
 
 .btn-flip-mini:active {
@@ -733,7 +734,7 @@ body {
   font-size: 0.92rem;
   font-weight: 900;
   cursor: pointer;
-  touch-action: manipulation;
+  touch-action: none;
 }
 
 .btn-center-flip:active {
@@ -764,7 +765,7 @@ body {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  touch-action: manipulation;
+  touch-action: none;
   transition: transform 0.08s ease, background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
@@ -1202,7 +1203,7 @@ body {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  touch-action: manipulation;
+  touch-action: none;
 }
 
 .postal-icon {

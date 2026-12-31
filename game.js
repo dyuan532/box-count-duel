@@ -35,7 +35,7 @@
 
   const CONVEYOR_CENTER_Y = 2.5;
   const CONVEYOR_ENTRY_X = -0.8;
-  const CONVEYOR_EXIT_X = 5.8;
+  const CONVEYOR_EXIT_X = 5.15;
   const CONVEYOR_HOOD_H = 3.32;
 
   // Daylight Postal Parcel Palettes (Corrugated Kraft, Priority Mailer, Manila & Airmail Tan)
@@ -186,7 +186,15 @@
       heaveZ: 0,
       roll3D: 0,
       pitch3D: 0,
+      hornPlayedThisRound: false,
     },
+
+    vanDrivingOff: false,
+    vanDriveOffTimerId: null,
+    muted: false,
+    nextRatSqueakAtSec: 3.0,
+    nextBirdChirpAtSec: 1.5,
+    nextSeagullAtSec: 1.4,
 
     players: {
       1: { score: 0, count: 0, penaltyUntilMs: 0, flipped: false },
@@ -194,92 +202,286 @@
     },
   };
 
-  // Web Audio Synthesizer
+  // Web Audio Mechanical Foley Synthesizer (Hand-Tally Clickers & Bates Rubber Stamp)
   let audioCtx = null;
+  let masterOutGain = null;
+  let noiseBuffer = null;
+
+  function getAudioDestination(ctx) {
+    if (!ctx) return null;
+    if (!masterOutGain || masterOutGain.context !== ctx) {
+      masterOutGain = ctx.createGain();
+      masterOutGain.gain.setValueAtTime(state.muted ? 0 : 1, ctx.currentTime);
+      masterOutGain.connect(ctx.destination);
+    }
+    return masterOutGain;
+  }
+
   function ensureAudio() {
     if (!audioCtx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (Ctx) audioCtx = new Ctx();
     }
-    if (audioCtx && audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
+    if (audioCtx) {
+      getAudioDestination(audioCtx);
+      if (audioCtx.state === 'suspended' && !state.muted) {
+        audioCtx.resume().catch(() => {});
+      }
     }
     return audioCtx;
   }
 
-  function playClickTone(playerNum, count, isMinus) {
-    const ctx = ensureAudio();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    const pitchLift = Math.min(count, 26) * 8;
-    const startFreq = isMinus
-      ? 680
-      : (playerNum === 1 ? 1420 : 1580) + pitchLift;
-    const endFreq = isMinus ? 210 : playerNum === 1 ? 410 : 460;
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(startFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.036);
-    gain.gain.setValueAtTime(0.15, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.042);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.045);
+  function setMuted(nextMuted) {
+    state.muted = Boolean(nextMuted);
+    if (state.muted) {
+      if (masterOutGain && audioCtx) {
+        const now = audioCtx.currentTime;
+        try {
+          masterOutGain.gain.cancelScheduledValues(now);
+          setAudioParamSmooth(masterOutGain.gain, 0, now, 0.012);
+        } catch (_) {
+          masterOutGain.gain.value = 0;
+        }
+      }
+      stopAmbientAudio();
+    } else {
+      const ctx = ensureAudio();
+      if (ctx && masterOutGain) {
+        const now = ctx.currentTime;
+        try {
+          masterOutGain.gain.cancelScheduledValues(now);
+          setAudioParamSmooth(masterOutGain.gain, 1, now, 0.02);
+        } catch (_) {
+          masterOutGain.gain.value = 1;
+        }
+      }
+    }
+    syncPlayerUI();
   }
 
-  function playStampPressSound() {
+  function getNoiseBuffer(ctx) {
+    if (noiseBuffer && noiseBuffer.sampleRate === ctx.sampleRate) return noiseBuffer;
+    const len = Math.floor(ctx.sampleRate * 0.25);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    noiseBuffer = buf;
+    return buf;
+  }
+
+  function createPlayerOutput(ctx, playerNum) {
+    const dest = getAudioDestination(ctx);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = playerNum === 1 ? -0.25 : playerNum === 2 ? 0.25 : 0;
+      panner.connect(dest);
+      return panner;
+    }
+    return dest;
+  }
+
+  function fireNoiseTransient(ctx, out, t0, duration, filterType, freq, q, peakGain) {
+    const src = ctx.createBufferSource();
+    src.buffer = getNoiseBuffer(ctx);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.setValueAtTime(freq, t0);
+    filter.Q.setValueAtTime(q, t0);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(peakGain, t0 + 0.0012);
+    gain.gain.exponentialRampToValueAtTime(0.0008, t0 + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(out);
+
+    const offset = Math.random() * 0.12;
+    src.start(t0, offset, duration + 0.005);
+    src.stop(t0 + duration + 0.008);
+  }
+
+  function fireModalKnock(ctx, out, t0, duration, oscType, startFreq, endFreq, peakGain) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = oscType;
+    osc.frequency.setValueAtTime(startFreq, t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(28, endFreq), t0 + duration);
+
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(peakGain, t0 + 0.001);
+    gain.gain.exponentialRampToValueAtTime(0.0008, t0 + duration + 0.003);
+
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(t0);
+    osc.stop(t0 + duration + 0.006);
+  }
+
+  function playClickTone(playerNum, count, isMinus, isReset) {
+    if (state.muted) return;
     const ctx = ensureAudio();
     if (!ctx) return;
     const now = ctx.currentTime;
+    const out = createPlayerOutput(ctx, playerNum);
+    const isP1 = playerNum === 1;
 
-    const clickOsc = ctx.createOscillator();
-    const clickGain = ctx.createGain();
-    clickOsc.type = 'square';
-    clickOsc.frequency.setValueAtTime(860, now);
-    clickOsc.frequency.exponentialRampToValueAtTime(220, now + 0.028);
-    clickGain.gain.setValueAtTime(0.075, now);
-    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
-    clickOsc.connect(clickGain);
-    clickGain.connect(ctx.destination);
-    clickOsc.start(now);
-    clickOsc.stop(now + 0.032);
+    // Distinct physical counter characters:
+    // P1 (Postal Navy) = Heavy cast-brass bench tally ("CLACK-tuk": deep 240Hz body knock + 1.55kHz/2.35kHz brass pawl, 17ms escapement)
+    // P2 (Stamp Crimson) = Crisp chrome pocket tally ("SNICK-tik": tight 880Hz chrome shell + 3.7kHz/5.1kHz leaf-spring pawl, 11ms escapement)
+    if (isReset) {
+      // Rapid 3-tooth odometer drum spin-back ratchet ("trr-trr-CLUNK") to 00
+      const ticks = [0, 0.016, 0.032];
+      ticks.forEach((dt, idx) => {
+        const t = now + dt;
+        fireNoiseTransient(
+          ctx,
+          out,
+          t,
+          0.009,
+          'bandpass',
+          isP1 ? 1750 + idx * 180 : 3800 + idx * 260,
+          3.8,
+          0.2
+        );
+        fireModalKnock(
+          ctx,
+          out,
+          t,
+          0.01,
+          'triangle',
+          isP1 ? 780 : 1850,
+          isP1 ? 260 : 760,
+          0.12
+        );
+      });
+      // Final zero-stop mechanical detent lock
+      const tStop = now + 0.05;
+      fireNoiseTransient(ctx, out, tStop, 0.014, 'bandpass', isP1 ? 1350 : 3100, 3.0, 0.28);
+      fireModalKnock(ctx, out, tStop, 0.018, 'triangle', isP1 ? 540 : 1320, isP1 ? 185 : 540, 0.2);
+      return;
+    }
 
-    const thumpOsc = ctx.createOscillator();
-    const thumpGain = ctx.createGain();
-    thumpOsc.type = 'triangle';
-    thumpOsc.frequency.setValueAtTime(215, now + 0.012);
-    thumpOsc.frequency.exponentialRampToValueAtTime(64, now + 0.078);
-    thumpGain.gain.setValueAtTime(0.2, now + 0.012);
-    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.086);
-    thumpOsc.connect(thumpGain);
-    thumpGain.connect(ctx.destination);
-    thumpOsc.start(now + 0.012);
-    thumpOsc.stop(now + 0.09);
+    if (isMinus) {
+      // Reverse detent release ("tik-CLUCK": high pawl release -> lower step-down stop)
+      fireNoiseTransient(ctx, out, now, 0.009, 'bandpass', isP1 ? 2200 : 4500, 4.0, 0.22);
+      fireModalKnock(ctx, out, now, 0.01, 'triangle', isP1 ? 920 : 2100, isP1 ? 380 : 960, 0.12);
+
+      const tStep = now + (isP1 ? 0.014 : 0.01);
+      fireNoiseTransient(ctx, out, tStep, 0.012, 'bandpass', isP1 ? 1280 : 2850, 3.2, 0.24);
+      fireModalKnock(ctx, out, tStep, 0.015, 'triangle', isP1 ? 520 : 1240, isP1 ? 195 : 520, 0.18);
+      return;
+    }
+
+    // Primary +1 Mechanical Hand-Tally Advance ("ka-CHICK"):
+    // Subtle micro-tension shift with count so rapid clicking feels alive without turning into a tonal synth melody
+    const tension = 1 + Math.min(count, 30) * 0.0035;
+
+    if (isP1) {
+      // P1 Stage 1 (t = 0ms): Heavy brass plunger strike + low-mid cast housing knock
+      fireNoiseTransient(ctx, out, now, 0.013, 'bandpass', 1520 * tension, 3.2, 0.36);
+      fireModalKnock(ctx, out, now, 0.016, 'triangle', 740 * tension, 225, 0.25);
+      fireModalKnock(ctx, out, now, 0.009, 'sine', 1240, 460, 0.11);
+
+      // P1 Stage 2 (t = +17ms): Secondary odometer wheel ratchet-pawl catch
+      const tLock = now + 0.017;
+      fireNoiseTransient(ctx, out, tLock, 0.01, 'bandpass', 2380 * tension, 4.1, 0.24);
+      fireModalKnock(ctx, out, tLock, 0.011, 'triangle', 1080, 390, 0.13);
+    } else {
+      // P2 Stage 1 (t = 0ms): Crisp high-tension chrome leaf-spring snap + metallic shell ping
+      fireNoiseTransient(ctx, out, now, 0.01, 'bandpass', 3750 * tension, 4.3, 0.34);
+      fireModalKnock(ctx, out, now, 0.011, 'triangle', 2250 * tension, 890, 0.17);
+      fireModalKnock(ctx, out, now, 0.013, 'sine', 3320, 1680, 0.075);
+
+      // P2 Stage 2 (t = +11ms): Tight high-precision chrome escapement tooth lock
+      const tLock = now + 0.011;
+      fireNoiseTransient(ctx, out, tLock, 0.008, 'bandpass', 5250 * tension, 4.8, 0.26);
+      fireModalKnock(ctx, out, tLock, 0.008, 'triangle', 2800, 1220, 0.11);
+    }
+
+    // Mechanical tens-pinion carry clack when rolling over 09->10, 19->20, etc.
+    if (count > 0 && count % 10 === 0) {
+      const tCarry = now + (isP1 ? 0.027 : 0.021);
+      fireNoiseTransient(ctx, out, tCarry, 0.011, 'bandpass', isP1 ? 1880 : 4150, 3.6, 0.2);
+      fireModalKnock(ctx, out, tCarry, 0.012, 'triangle', isP1 ? 660 : 1640, isP1 ? 260 : 720, 0.12);
+    }
+  }
+
+  function playStampPressSound(playerNum) {
+    if (state.muted) return;
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const out = createPlayerOutput(ctx, playerNum || 0);
+    const thudBias = playerNum === 2 ? 1.07 : 0.96;
+
+    // 1. Chrome guide-rod slide & coil-spring compression as die flips downward (t = 0ms)
+    const slideSrc = ctx.createBufferSource();
+    slideSrc.buffer = getNoiseBuffer(ctx);
+    const slideFilter = ctx.createBiquadFilter();
+    slideFilter.type = 'bandpass';
+    slideFilter.frequency.setValueAtTime(2500, now);
+    slideFilter.frequency.exponentialRampToValueAtTime(4300, now + 0.018);
+    slideFilter.Q.setValueAtTime(3.6, now);
+    const slideGain = ctx.createGain();
+    slideGain.gain.setValueAtTime(0.001, now);
+    slideGain.gain.linearRampToValueAtTime(0.14, now + 0.004);
+    slideGain.gain.exponentialRampToValueAtTime(0.001, now + 0.02);
+    slideSrc.connect(slideFilter);
+    slideFilter.connect(slideGain);
+    slideGain.connect(out);
+    slideSrc.start(now, 0.02, 0.024);
+    slideSrc.stop(now + 0.025);
+
+    fireModalKnock(ctx, out, now + 0.003, 0.009, 'triangle', 2350, 920, 0.08);
+
+    // 2. Heavy rubber stamp die slamming onto paper & wooden postal counter ("THWACK!", t = +18ms)
+    const tHit = now + 0.018;
+
+    // 2a. Deep wooden counter thump (physical table weight)
+    fireModalKnock(ctx, out, tHit, 0.088, 'sine', 162 * thudBias, 42 * thudBias, 0.42);
+    fireModalKnock(ctx, out, tHit, 0.052, 'triangle', 245 * thudBias, 58 * thudBias, 0.24);
+
+    // 2b. Flat rubber-die-on-paper ink slap ("SMACK")
+    fireNoiseTransient(ctx, out, tHit, 0.044, 'bandpass', 1020 * thudBias, 1.15, 0.38);
+    fireNoiseTransient(ctx, out, tHit, 0.014, 'highpass', 2450, 0.9, 0.2);
+
+    // 3. Subtle Bates return-spring & metal yoke rebound settle ("ch-k", t = +86ms)
+    const tRebound = now + 0.086;
+    fireNoiseTransient(ctx, out, tRebound, 0.014, 'bandpass', 3450, 5.2, 0.085);
+    fireModalKnock(ctx, out, tRebound, 0.015, 'sine', 1960, 1420, 0.035);
   }
 
   function playResultChime(success) {
+    if (state.muted) return;
     const ctx = ensureAudio();
     if (!ctx) return;
-    const now = ctx.currentTime;
+    const dest = getAudioDestination(ctx);
+    // Offset slightly so the physical Bates stamp "ka-THWACK!" lands cleanly before the verdict tone
+    const baseT = ctx.currentTime + 0.068;
     const notes = success ? [523.25, 659.25, 783.99] : [240, 195];
     notes.forEach((freq, idx) => {
+      const t0 = baseT + idx * 0.075;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = success ? 'sine' : 'sawtooth';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.075);
-      gain.gain.setValueAtTime(success ? 0.11 : 0.07, now + idx * 0.075);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.075 + 0.18);
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(success ? 0.11 : 0.065, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.18);
       osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + idx * 0.075);
-      osc.stop(now + idx * 0.075 + 0.19);
+      gain.connect(dest);
+      osc.start(t0);
+      osc.stop(t0 + 0.19);
     });
   }
 
   function playSirenTone() {
-    if (!audioCtx || audioCtx.state !== 'running') return;
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const dest = getAudioDestination(audioCtx);
     const now = audioCtx.currentTime;
     for (let w = 0; w < 2; w++) {
       const t0 = now + w * 0.48;
@@ -293,9 +495,890 @@
       gain.gain.linearRampToValueAtTime(0.05, t0 + 0.05);
       gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.43);
       osc.connect(gain);
-      gain.connect(audioCtx.destination);
+      gain.connect(dest);
       osc.start(t0);
       osc.stop(t0 + 0.44);
+    }
+  }
+
+  let loopNoiseBuffer = null;
+  let lastFootstepAudioTime = 0;
+
+  function getLoopNoiseBuffer(ctx) {
+    if (loopNoiseBuffer && loopNoiseBuffer.sampleRate === ctx.sampleRate) return loopNoiseBuffer;
+    const len = Math.floor(ctx.sampleRate * 2.0);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    // Smooth 1024-sample endpoint crossfade so looping has zero seam click
+    const fade = Math.min(1024, Math.floor(len * 0.1));
+    for (let i = 0; i < fade; i++) {
+      const a = i / fade;
+      data[i] = data[i] * a + data[len - fade + i] * (1 - a);
+    }
+    loopNoiseBuffer = buf;
+    return buf;
+  }
+
+  function setAudioParamSmooth(param, value, now, tau) {
+    if (!param || !Number.isFinite(value) || !Number.isFinite(now)) return;
+    const safeTau = Number.isFinite(tau) && tau > 0 ? tau : 0.04;
+    if (typeof param.setTargetAtTime === 'function') {
+      param.setTargetAtTime(value, now, safeTau);
+    } else if (typeof param.setValueAtTime === 'function') {
+      param.setValueAtTime(value, now);
+    }
+  }
+
+  // 0. Quiet Mail-Van Pull-Away Sound when Difficulty Is Selected (~0.68s gentle purr & tire roll-off)
+  function playVanDriveAwaySound() {
+    if (state.muted) return;
+    const ctx = ensureAudio();
+    if (!ctx) return;
+
+    const trigger = () => {
+      if (state.muted || !ctx || ctx.state !== 'running') return;
+      const now = ctx.currentTime;
+      const dur = 0.68;
+      let out = getAudioDestination(ctx);
+
+      if (typeof ctx.createStereoPanner === 'function') {
+        const pan = ctx.createStereoPanner();
+        pan.pan.setValueAtTime(-0.08, now);
+        pan.pan.linearRampToValueAtTime(0.45, now + dur);
+        pan.connect(out);
+        out = pan;
+      }
+
+      // Soft warm low-passed engine pull-away purr
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(190, now);
+      lp.frequency.linearRampToValueAtTime(280, now + 0.34);
+      lp.frequency.linearRampToValueAtTime(170, now + dur);
+
+      const engGain = ctx.createGain();
+      engGain.gain.setValueAtTime(0.0004, now);
+      engGain.gain.linearRampToValueAtTime(0.026, now + 0.11);
+      engGain.gain.setValueAtTime(0.024, now + 0.28);
+      engGain.gain.exponentialRampToValueAtTime(0.0004, now + dur);
+
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      osc1.type = 'triangle';
+      osc2.type = 'sawtooth';
+      osc1.frequency.setValueAtTime(64, now);
+      osc1.frequency.exponentialRampToValueAtTime(106, now + dur * 0.85);
+      osc2.frequency.setValueAtTime(128, now);
+      osc2.frequency.exponentialRampToValueAtTime(212, now + dur * 0.85);
+
+      const g2 = ctx.createGain();
+      g2.gain.setValueAtTime(0.32, now);
+      osc1.connect(lp);
+      osc2.connect(g2);
+      g2.connect(lp);
+      lp.connect(engGain);
+      engGain.connect(out);
+
+      // Whisper-quiet tire & tailpipe puff roll-off
+      const tireSrc = ctx.createBufferSource();
+      tireSrc.buffer = getLoopNoiseBuffer(ctx);
+      tireSrc.loop = true;
+      const tireBp = ctx.createBiquadFilter();
+      tireBp.type = 'bandpass';
+      tireBp.frequency.setValueAtTime(320, now);
+      tireBp.frequency.linearRampToValueAtTime(520, now + dur * 0.8);
+      tireBp.Q.setValueAtTime(1.2, now);
+      const tireGain = ctx.createGain();
+      tireGain.gain.setValueAtTime(0.0003, now);
+      tireGain.gain.linearRampToValueAtTime(0.015, now + 0.14);
+      tireGain.gain.exponentialRampToValueAtTime(0.0003, now + dur);
+
+      tireSrc.connect(tireBp);
+      tireBp.connect(tireGain);
+      tireGain.connect(out);
+
+      osc1.start(now);
+      osc2.start(now);
+      tireSrc.start(now, Math.random() * 0.6, dur + 0.03);
+      osc1.stop(now + dur + 0.03);
+      osc2.stop(now + dur + 0.03);
+      tireSrc.stop(now + dur + 0.03);
+    };
+
+    if (ctx.state === 'running') {
+      trigger();
+    } else if (typeof ctx.resume === 'function') {
+      ctx.resume().then(trigger).catch(() => {});
+    }
+  }
+
+  // 1. Cardboard Box Friction Slide Sound (used on 'slide' storage floor & 'sway' pallet slide-offs)
+  function playBoxSlideSound(durationSec, pitchMult) {
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const dest = getAudioDestination(audioCtx);
+    const now = audioCtx.currentTime;
+    const dur = Math.max(0.18, durationSec || 0.46);
+    const p = pitchMult || 1;
+
+    const src = audioCtx.createBufferSource();
+    src.buffer = getLoopNoiseBuffer(audioCtx);
+    src.loop = true;
+
+    const fLow = audioCtx.createBiquadFilter();
+    fLow.type = 'bandpass';
+    fLow.frequency.setValueAtTime(420 * p, now);
+    fLow.frequency.linearRampToValueAtTime(780 * p, now + dur * 0.45);
+    fLow.frequency.linearRampToValueAtTime(460 * p, now + dur);
+    fLow.Q.setValueAtTime(1.6, now);
+
+    const fPaper = audioCtx.createBiquadFilter();
+    fPaper.type = 'bandpass';
+    fPaper.frequency.setValueAtTime(1480 * p, now);
+    fPaper.frequency.linearRampToValueAtTime(1920 * p, now + dur * 0.5);
+    fPaper.Q.setValueAtTime(2.4, now);
+
+    const gLow = audioCtx.createGain();
+    const gPaper = audioCtx.createGain();
+    gLow.gain.setValueAtTime(0.0005, now);
+    gLow.gain.linearRampToValueAtTime(0.11, now + dur * 0.36);
+    gLow.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+
+    gPaper.gain.setValueAtTime(0.0005, now);
+    gPaper.gain.linearRampToValueAtTime(0.055, now + dur * 0.4);
+    gPaper.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+
+    src.connect(fLow);
+    src.connect(fPaper);
+    fLow.connect(gLow);
+    fPaper.connect(gPaper);
+    gLow.connect(dest);
+    gPaper.connect(dest);
+
+    const offset = Math.random() * 1.1;
+    src.start(now, offset, dur + 0.02);
+    src.stop(now + dur + 0.025);
+
+    // Subtle cardboard stop-settle tap at end of floor slide
+    if (dur >= 0.44) {
+      fireModalKnock(
+        audioCtx,
+        dest,
+        now + dur - 0.03,
+        0.032,
+        'triangle',
+        135 * p,
+        58,
+        0.065
+      );
+    }
+  }
+
+  // 3. Moving Van Synced Turn-Signal Relay Click-Clack & Road Bump Foley
+  function playTruckBlinkerClick(isOn) {
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const dest = getAudioDestination(audioCtx);
+    const now = audioCtx.currentTime;
+    // Classic bimetallic dashboard flasher relay: sharp "TICK" on lamp-on, lower "TOCK" on lamp-off
+    fireNoiseTransient(
+      audioCtx,
+      dest,
+      now,
+      0.008,
+      'bandpass',
+      isOn ? 2980 : 2120,
+      4.5,
+      isOn ? 0.16 : 0.13
+    );
+    fireModalKnock(
+      audioCtx,
+      dest,
+      now,
+      0.009,
+      'triangle',
+      isOn ? 1440 : 1020,
+      isOn ? 640 : 450,
+      isOn ? 0.095 : 0.08
+    );
+  }
+
+  function playTruckRoadBumpSound() {
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const dest = getAudioDestination(audioCtx);
+    const now = audioCtx.currentTime;
+    // Front axle bump -> rear dual-axle bump -> stacked cardboard cargo settle
+    fireModalKnock(audioCtx, dest, now, 0.075, 'sine', 96, 38, 0.19);
+    fireNoiseTransient(audioCtx, dest, now, 0.04, 'bandpass', 240, 1.3, 0.1);
+
+    const tRear = now + 0.095;
+    fireModalKnock(audioCtx, dest, tRear, 0.082, 'sine', 110, 42, 0.17);
+    fireNoiseTransient(audioCtx, dest, tRear + 0.025, 0.055, 'bandpass', 380, 1.6, 0.09);
+  }
+
+  // 4. Movers Level: Parcel Put-Down Thud, Postal Worker Footsteps & Occasional Subtle Rat Squeak
+  function playBoxPutDownSound(stackZ) {
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const dest = getAudioDestination(audioCtx);
+    const now = audioCtx.currentTime;
+    const onBox = (stackZ || 0) >= 1;
+    fireModalKnock(
+      audioCtx,
+      dest,
+      now,
+      0.068,
+      'sine',
+      onBox ? 185 : 152,
+      onBox ? 68 : 50,
+      0.2
+    );
+    fireModalKnock(
+      audioCtx,
+      dest,
+      now,
+      0.042,
+      'triangle',
+      onBox ? 290 : 230,
+      86,
+      0.1
+    );
+    fireNoiseTransient(
+      audioCtx,
+      dest,
+      now,
+      0.032,
+      'bandpass',
+      onBox ? 860 : 680,
+      1.4,
+      0.12
+    );
+  }
+
+  function playFootstepSound(stepIdx, moverId) {
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const dest = getAudioDestination(audioCtx);
+    const now = audioCtx.currentTime;
+    if (now - lastFootstepAudioTime < 0.055) return;
+    lastFootstepAudioTime = now;
+
+    const parity = (stepIdx || 0) % 2 === 0 ? 1.0 : 0.93;
+    const workerBias = (moverId || 0) % 2 === 0 ? 1.0 : 1.08;
+    const pitch = parity * workerBias;
+
+    fireModalKnock(
+      audioCtx,
+      dest,
+      now,
+      0.022,
+      'triangle',
+      330 * pitch,
+      115,
+      0.055
+    );
+    fireNoiseTransient(
+      audioCtx,
+      dest,
+      now,
+      0.015,
+      'bandpass',
+      1120 * pitch,
+      2.0,
+      0.034
+    );
+  }
+
+  function playSubtleRatSqueak() {
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const dest = getAudioDestination(audioCtx);
+    const now = audioCtx.currentTime;
+    // Gentle, sparse tiny 2-chirp mouse squeak (kept very light so it never gets annoying)
+    [0, 0.058].forEach((dt, idx) => {
+      const t0 = now + dt;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      const base = idx === 0 ? 3150 : 3380;
+      osc.frequency.setValueAtTime(base, t0);
+      osc.frequency.linearRampToValueAtTime(base + 480, t0 + 0.016);
+      osc.frequency.exponentialRampToValueAtTime(base - 240, t0 + 0.036);
+      gain.gain.setValueAtTime(0.0005, t0);
+      gain.gain.linearRampToValueAtTime(0.022, t0 + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.038);
+      osc.connect(gain);
+      gain.connect(dest);
+      osc.start(t0);
+      osc.stop(t0 + 0.042);
+    });
+  }
+
+  // 5. Ship & Sway Discrete Sounds: Round-Start Harbor Horn, Ocean Seagulls, Conveyor Seam Tick, Bird Chirp & Winch Latch
+  function playShipRoundStartHorn() {
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const dest = getAudioDestination(audioCtx);
+    const now = audioCtx.currentTime;
+    let out = dest;
+    if (typeof audioCtx.createStereoPanner === 'function') {
+      const pan = audioCtx.createStereoPanner();
+      pan.pan.value = -0.4;
+      pan.connect(dest);
+      out = pan;
+    }
+
+    const lp = audioCtx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(520, now);
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(0.0005, now);
+    gain.gain.linearRampToValueAtTime(0.048, now + 0.05);
+    gain.gain.setValueAtTime(0.044, now + 0.26);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.44);
+    lp.connect(gain);
+    gain.connect(out);
+
+    [185, 233.08].forEach((freq) => {
+      const osc = audioCtx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.connect(lp);
+      osc.start(now);
+      osc.stop(now + 0.46);
+    });
+  }
+
+  function playSeagullCallSound() {
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const dest = getAudioDestination(audioCtx);
+    const now = audioCtx.currentTime;
+    let out = dest;
+    if (typeof audioCtx.createStereoPanner === 'function') {
+      const pan = audioCtx.createStereoPanner();
+      pan.pan.value = (Math.random() * 2 - 1) * 0.55;
+      pan.connect(dest);
+      out = pan;
+    }
+
+    // Nasal coastal gull vocal-tract formant filter
+    const formant = audioCtx.createBiquadFilter();
+    formant.type = 'bandpass';
+    formant.frequency.setValueAtTime(1580, now);
+    formant.Q.setValueAtTime(2.4, now);
+    formant.connect(out);
+
+    const multiCry = Math.random() < 0.5;
+    if (!multiCry) {
+      // Soaring coastal gull cry ("keee-yahhh")
+      const osc = audioCtx.createOscillator();
+      const vib = audioCtx.createOscillator();
+      const vibGain = audioCtx.createGain();
+      const gain = audioCtx.createGain();
+
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(1280, now);
+      osc.frequency.linearRampToValueAtTime(1920, now + 0.055);
+      osc.frequency.exponentialRampToValueAtTime(920, now + 0.31);
+
+      vib.type = 'sine';
+      vib.frequency.setValueAtTime(24, now);
+      vibGain.gain.setValueAtTime(26, now);
+      vib.connect(vibGain);
+      vibGain.connect(osc.frequency);
+
+      gain.gain.setValueAtTime(0.0005, now);
+      gain.gain.linearRampToValueAtTime(0.048, now + 0.042);
+      gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.33);
+
+      osc.connect(gain);
+      gain.connect(formant);
+      osc.start(now);
+      vib.start(now);
+      osc.stop(now + 0.35);
+      vib.stop(now + 0.35);
+    } else {
+      // Harbor gull triple call ("kyah-kyah-kyow")
+      [0, 0.16, 0.32].forEach((dt, idx) => {
+        const t0 = now + dt;
+        const dur = idx === 2 ? 0.19 : 0.12;
+        const peakF = 1860 - idx * 140;
+        const endF = 1180 - idx * 130;
+
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(peakF * 0.82, t0);
+        osc.frequency.linearRampToValueAtTime(peakF, t0 + 0.026);
+        osc.frequency.exponentialRampToValueAtTime(endF, t0 + dur);
+
+        gain.gain.setValueAtTime(0.0005, t0);
+        gain.gain.linearRampToValueAtTime(0.042 - idx * 0.005, t0 + 0.022);
+        gain.gain.exponentialRampToValueAtTime(0.0006, t0 + dur + 0.01);
+
+        osc.connect(gain);
+        gain.connect(formant);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.02);
+      });
+    }
+  }
+
+  let lastConveyorDropAudioTime = 0;
+  let conveyorTickParity = 0;
+
+  function playConveyorRollerTick(fast) {
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const dest = getAudioDestination(audioCtx);
+    const now = audioCtx.currentTime;
+    conveyorTickParity = (conveyorTickParity + 1) % 2;
+    const accent = conveyorTickParity === 0 ? 1.0 : 0.88;
+
+    // Crisp, quiet mechanical steel roller-bearing & chain-sprocket click (no tonal hum)
+    fireNoiseTransient(
+      audioCtx,
+      dest,
+      now,
+      0.008,
+      'bandpass',
+      (fast ? 2750 : 2280) * accent,
+      4.2,
+      0.025
+    );
+    fireModalKnock(
+      audioCtx,
+      dest,
+      now,
+      0.013,
+      'triangle',
+      (fast ? 440 : 350) * accent,
+      155,
+      0.022
+    );
+  }
+
+  function playConveyorDropThud() {
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const now = audioCtx.currentTime;
+    if (now - lastConveyorDropAudioTime < 0.085) return;
+    lastConveyorDropAudioTime = now;
+    const dest = getAudioDestination(audioCtx);
+
+    // Soft muffled cardboard-parcel drop into the lower sorting hopper chute
+    fireModalKnock(audioCtx, dest, now, 0.065, 'sine', 138, 46, 0.085);
+    fireNoiseTransient(audioCtx, dest, now, 0.032, 'bandpass', 540, 1.5, 0.045);
+  }
+
+  function playBirdChirpSound() {
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const dest = getAudioDestination(audioCtx);
+    const now = audioCtx.currentTime;
+    const gull = Math.random() < 0.42;
+    if (gull) {
+      // Soft distant coastal gull call
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1420, now);
+      osc.frequency.linearRampToValueAtTime(1740, now + 0.045);
+      osc.frequency.exponentialRampToValueAtTime(1060, now + 0.21);
+      gain.gain.setValueAtTime(0.0005, now);
+      gain.gain.linearRampToValueAtTime(0.034, now + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.22);
+      osc.connect(gain);
+      gain.connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.23);
+    } else {
+      // Cheerful two-note daylight songbird chirp
+      [0, 0.075].forEach((dt, idx) => {
+        const t0 = now + dt;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        const f0 = idx === 0 ? 2050 : 2420;
+        osc.frequency.setValueAtTime(f0, t0);
+        osc.frequency.exponentialRampToValueAtTime(f0 * 1.28, t0 + 0.052);
+        gain.gain.setValueAtTime(0.0005, t0);
+        gain.gain.linearRampToValueAtTime(0.032, t0 + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0006, t0 + 0.062);
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start(t0);
+        osc.stop(t0 + 0.066);
+      });
+    }
+  }
+
+  function playCraneHoistLatchSound() {
+    if (state.muted || !audioCtx || audioCtx.state !== 'running') return;
+    const dest = getAudioDestination(audioCtx);
+    const now = audioCtx.currentTime;
+    fireNoiseTransient(audioCtx, dest, now, 0.016, 'bandpass', 1850, 3.5, 0.12);
+    fireModalKnock(audioCtx, dest, now, 0.028, 'triangle', 460, 165, 0.11);
+  }
+
+  // 6. Zero-Leak Continuous Level Ambience Engine ('truck', 'ship', 'conveyor', 'sway')
+  const ambientAudio = {
+    mode: 'none',
+    master: null,
+    sources: [],
+    nodes: {},
+  };
+
+  function stopAmbientAudio() {
+    if (ambientAudio.mode === 'none' && !ambientAudio.master) return;
+    const oldMaster = ambientAudio.master;
+    const oldSources = ambientAudio.sources.slice();
+    ambientAudio.mode = 'none';
+    ambientAudio.master = null;
+    ambientAudio.sources = [];
+    ambientAudio.nodes = {};
+
+    if (oldMaster && audioCtx) {
+      const now = audioCtx.currentTime;
+      try {
+        setAudioParamSmooth(oldMaster.gain, 0.0001, now, 0.025);
+      } catch (_) {}
+      setTimeout(() => {
+        oldSources.forEach((s) => {
+          try {
+            s.stop();
+          } catch (_) {}
+          try {
+            s.disconnect();
+          } catch (_) {}
+        });
+        try {
+          oldMaster.disconnect();
+        } catch (_) {}
+      }, 95);
+    }
+  }
+
+  function startAmbientAudioMode(mode) {
+    stopAmbientAudio();
+    if (state.muted || mode === 'none' || !audioCtx || audioCtx.state !== 'running') return;
+
+    const ctx = audioCtx;
+    const dest = getAudioDestination(ctx);
+    const now = ctx.currentTime;
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.0001, now);
+    setAudioParamSmooth(master.gain, 1.0, now, 0.06);
+    master.connect(dest);
+
+    const sources = [];
+    const nodes = {};
+
+    if (mode === 'truck') {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(240, now);
+      const engGain = ctx.createGain();
+      engGain.gain.setValueAtTime(0.055, now);
+
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      osc1.type = 'sawtooth';
+      osc2.type = 'triangle';
+      osc1.frequency.setValueAtTime(62, now);
+      osc2.frequency.setValueAtTime(124, now);
+      osc1.connect(lp);
+      osc2.connect(lp);
+      lp.connect(engGain);
+      engGain.connect(master);
+
+      const roadSrc = ctx.createBufferSource();
+      roadSrc.buffer = getLoopNoiseBuffer(ctx);
+      roadSrc.loop = true;
+      const roadFilter = ctx.createBiquadFilter();
+      roadFilter.type = 'bandpass';
+      roadFilter.frequency.setValueAtTime(320, now);
+      roadFilter.Q.setValueAtTime(1.1, now);
+      const roadGain = ctx.createGain();
+      roadGain.gain.setValueAtTime(0.038, now);
+      roadSrc.connect(roadFilter);
+      roadFilter.connect(roadGain);
+      roadGain.connect(master);
+
+      osc1.start(now);
+      osc2.start(now);
+      roadSrc.start(now);
+      sources.push(osc1, osc2, roadSrc);
+      nodes.osc1 = osc1;
+      nodes.osc2 = osc2;
+      nodes.engGain = engGain;
+      nodes.roadGain = roadGain;
+      nodes.roadFilter = roadFilter;
+    } else if (mode === 'ship') {
+      // Layer A: Continuous Ocean Waves & Surf Wash
+      const seaSrc = ctx.createBufferSource();
+      seaSrc.buffer = getLoopNoiseBuffer(ctx);
+      seaSrc.loop = true;
+
+      const swellLp = ctx.createBiquadFilter();
+      swellLp.type = 'lowpass';
+      swellLp.frequency.setValueAtTime(250, now);
+      const swellGain = ctx.createGain();
+      swellGain.gain.setValueAtTime(0.068, now);
+
+      const surfBp = ctx.createBiquadFilter();
+      surfBp.type = 'bandpass';
+      surfBp.frequency.setValueAtTime(920, now);
+      surfBp.Q.setValueAtTime(0.85, now);
+      const surfGain = ctx.createGain();
+      surfGain.gain.setValueAtTime(0.022, now);
+
+      seaSrc.connect(swellLp);
+      swellLp.connect(swellGain);
+      swellGain.connect(master);
+
+      seaSrc.connect(surfBp);
+      surfBp.connect(surfGain);
+      surfGain.connect(master);
+
+      // Layer B: Passing Mail-Boat Chugging Diesel + Bow Wake (panned & proximity-scaled by sh.s!)
+      let boatOut = master;
+      let boatPan = null;
+      if (typeof ctx.createStereoPanner === 'function') {
+        boatPan = ctx.createStereoPanner();
+        boatPan.pan.setValueAtTime(-0.5, now);
+        boatPan.connect(master);
+        boatOut = boatPan;
+      }
+
+      const boatGain = ctx.createGain();
+      boatGain.gain.setValueAtTime(0.0001, now);
+      boatGain.connect(boatOut);
+
+      const boatLp = ctx.createBiquadFilter();
+      boatLp.type = 'lowpass';
+      boatLp.frequency.setValueAtTime(270, now);
+      boatLp.connect(boatGain);
+
+      const boatOsc = ctx.createOscillator();
+      boatOsc.type = 'sawtooth';
+      boatOsc.frequency.setValueAtTime(48, now);
+
+      const chugGain = ctx.createGain();
+      chugGain.gain.setValueAtTime(0.55, now);
+      const chugLfo = ctx.createOscillator();
+      chugLfo.type = 'sine';
+      chugLfo.frequency.setValueAtTime(12.5, now);
+      const chugDepth = ctx.createGain();
+      chugDepth.gain.setValueAtTime(0.32, now);
+      chugLfo.connect(chugDepth);
+      chugDepth.connect(chugGain.gain);
+
+      boatOsc.connect(chugGain);
+      chugGain.connect(boatLp);
+
+      const wakeBp = ctx.createBiquadFilter();
+      wakeBp.type = 'bandpass';
+      wakeBp.frequency.setValueAtTime(660, now);
+      wakeBp.Q.setValueAtTime(1.2, now);
+      const wakeGain = ctx.createGain();
+      wakeGain.gain.setValueAtTime(0.45, now);
+      seaSrc.connect(wakeBp);
+      wakeBp.connect(wakeGain);
+      wakeGain.connect(boatGain);
+
+      seaSrc.start(now);
+      boatOsc.start(now);
+      chugLfo.start(now);
+      sources.push(seaSrc, boatOsc, chugLfo);
+      nodes.swellLp = swellLp;
+      nodes.surfGain = surfGain;
+      nodes.boatGain = boatGain;
+      nodes.boatOsc = boatOsc;
+      nodes.chugLfo = chugLfo;
+      nodes.boatPan = boatPan;
+    } else if (mode === 'conveyor') {
+      // Zero oscillator drone/hum — only a whisper-soft highpassed rubber-on-roller friction texture
+      const beltSrc = ctx.createBufferSource();
+      beltSrc.buffer = getLoopNoiseBuffer(ctx);
+      beltSrc.loop = true;
+
+      const beltHp = ctx.createBiquadFilter();
+      beltHp.type = 'highpass';
+      beltHp.frequency.setValueAtTime(380, now);
+
+      const beltBp = ctx.createBiquadFilter();
+      beltBp.type = 'bandpass';
+      beltBp.frequency.setValueAtTime(940, now);
+      beltBp.Q.setValueAtTime(1.4, now);
+
+      const beltGain = ctx.createGain();
+      beltGain.gain.setValueAtTime(0.0002, now);
+
+      beltSrc.connect(beltHp);
+      beltHp.connect(beltBp);
+      beltBp.connect(beltGain);
+      beltGain.connect(master);
+
+      beltSrc.start(now);
+      sources.push(beltSrc);
+      nodes.beltGain = beltGain;
+      nodes.beltBp = beltBp;
+    } else if (mode === 'sway') {
+      // Layer A: Pendulum Cable/Air Swing Whoosh & Subtle Timber Strain
+      const swaySrc = ctx.createBufferSource();
+      swaySrc.buffer = getLoopNoiseBuffer(ctx);
+      swaySrc.loop = true;
+
+      const whooshBp = ctx.createBiquadFilter();
+      whooshBp.type = 'bandpass';
+      whooshBp.frequency.setValueAtTime(480, now);
+      whooshBp.Q.setValueAtTime(1.5, now);
+      const whooshGain = ctx.createGain();
+      whooshGain.gain.setValueAtTime(0.001, now);
+      swaySrc.connect(whooshBp);
+      whooshBp.connect(whooshGain);
+      whooshGain.connect(master);
+
+      // Layer B: Crane Hoist Winch Motor for Lowering Off-Screen & Raising Back Up
+      const winchLp = ctx.createBiquadFilter();
+      winchLp.type = 'lowpass';
+      winchLp.frequency.setValueAtTime(500, now);
+      const winchGain = ctx.createGain();
+      winchGain.gain.setValueAtTime(0.0001, now);
+
+      const wOsc1 = ctx.createOscillator();
+      const wOsc2 = ctx.createOscillator();
+      wOsc1.type = 'sawtooth';
+      wOsc2.type = 'triangle';
+      wOsc1.frequency.setValueAtTime(180, now);
+      wOsc2.frequency.setValueAtTime(360, now);
+      wOsc1.connect(winchLp);
+      wOsc2.connect(winchLp);
+      winchLp.connect(winchGain);
+      winchGain.connect(master);
+
+      swaySrc.start(now);
+      wOsc1.start(now);
+      wOsc2.start(now);
+      sources.push(swaySrc, wOsc1, wOsc2);
+      nodes.whooshBp = whooshBp;
+      nodes.whooshGain = whooshGain;
+      nodes.wOsc1 = wOsc1;
+      nodes.wOsc2 = wOsc2;
+      nodes.winchGain = winchGain;
+    }
+
+    ambientAudio.mode = mode;
+    ambientAudio.master = master;
+    ambientAudio.sources = sources;
+    ambientAudio.nodes = nodes;
+  }
+
+  function updateLevelAmbientAudio(levelId, tSec) {
+    if (state.muted) {
+      if (ambientAudio.mode !== 'none') stopAmbientAudio();
+      return;
+    }
+
+    const activePlay = state.phase === 'playing' || state.phase === 'reveal';
+    const isAmbientLevel =
+      levelId === 'truck' || levelId === 'ship' || levelId === 'conveyor' || levelId === 'sway';
+    const desiredMode = activePlay && isAmbientLevel ? levelId : 'none';
+
+    if (desiredMode === 'none') {
+      if (ambientAudio.mode !== 'none') stopAmbientAudio();
+      return;
+    }
+
+    if (!audioCtx || audioCtx.state !== 'running') return;
+    if (ambientAudio.mode !== desiredMode) {
+      startAmbientAudioMode(desiredMode);
+    }
+    if (ambientAudio.mode !== desiredMode) return;
+
+    const now = audioCtx.currentTime;
+    const nd = ambientAudio.nodes;
+    const revealTrim = state.phase === 'reveal' ? 0.45 : 1.0;
+
+    if (desiredMode === 'truck' && state.truck) {
+      const tr = state.truck;
+      const turningLoad = tr.phase === 'turning' ? Math.abs(tr.steerAngle) * 18 : 0;
+      const rpmBase = 61 + Math.sin(tSec * 1.4) * 2.5 + turningLoad;
+      setAudioParamSmooth(nd.osc1.frequency, rpmBase, now, 0.05);
+      setAudioParamSmooth(nd.osc2.frequency, rpmBase * 2, now, 0.05);
+      setAudioParamSmooth(nd.engGain.gain, 0.052 * revealTrim, now, 0.06);
+      setAudioParamSmooth(
+        nd.roadGain.gain,
+        (0.036 + (tr.phase === 'turning' ? 0.014 : 0)) * revealTrim,
+        now,
+        0.06
+      );
+      setAudioParamSmooth(
+        nd.roadFilter.frequency,
+        310 + (tr.phase === 'turning' ? 95 : 0),
+        now,
+        0.06
+      );
+    } else if (desiredMode === 'ship' && state.ship) {
+      const sh = state.ship;
+      const waveSwell = 0.5 + 0.5 * Math.sin(tSec * 0.65);
+      setAudioParamSmooth(nd.swellLp.frequency, 210 + waveSwell * 120, now, 0.08);
+      setAudioParamSmooth(nd.surfGain.gain, (0.016 + waveSwell * 0.024) * revealTrim, now, 0.08);
+
+      // Proximity & stereo pan as the boat passes across the stationary camera!
+      const prox = sh.inPause ? 0 : Math.exp(-(sh.s * sh.s) / 24);
+      const approachSign = sh.dir > 0 ? -Math.sign(sh.s) : Math.sign(sh.s);
+      const doppler = 1 + approachSign * 0.045 * (1 - prox * 0.4);
+      setAudioParamSmooth(nd.boatOsc.frequency, 48 * doppler, now, 0.06);
+      setAudioParamSmooth(nd.chugLfo.frequency, 12.5 * doppler, now, 0.06);
+      setAudioParamSmooth(nd.boatGain.gain, Math.max(0.0002, prox * 0.085 * revealTrim), now, 0.05);
+      if (nd.boatPan) {
+        const panVal = Math.max(-0.65, Math.min(0.65, sh.s / Math.max(4, sh.travelHalf * 0.75)));
+        setAudioParamSmooth(nd.boatPan.pan, panVal, now, 0.06);
+      }
+    } else if (desiredMode === 'conveyor' && state.conveyor) {
+      const conv = state.conveyor;
+      const cycleDur =
+        conv.cycleDuration ||
+        conv.sirenDuration + conv.passDuration + (conv.pauseAfterPass || 0.55);
+      const cycleSec = tSec % Math.max(0.5, cycleDur);
+      let speedRatio = 0;
+      if (state.phase === 'reveal') {
+        speedRatio = 1.25;
+      } else if (conv.sirenActive) {
+        speedRatio = Math.max(0, (cycleSec - (conv.sirenDuration - 0.35)) / 0.35) * 0.45;
+      } else {
+        const passElapsed = cycleSec - conv.sirenDuration;
+        speedRatio = passElapsed <= conv.passDuration ? 1.0 : 0.08;
+      }
+
+      const activeAmt = Math.min(1.15, Math.max(0, speedRatio));
+      const rollerPulse = 0.88 + 0.12 * Math.sin(tSec * 14);
+      setAudioParamSmooth(nd.beltBp.frequency, 840 + speedRatio * 240, now, 0.05);
+      setAudioParamSmooth(
+        nd.beltGain.gain,
+        Math.max(0.00015, 0.011 * activeAmt * rollerPulse * revealTrim),
+        now,
+        0.05
+      );
+    } else if (desiredMode === 'sway' && state.sway) {
+      const sw = state.sway;
+      const swingSpeed = Math.abs(Math.cos(sw.swingPhase || 0)) * (sw.swingAmp || 0);
+      setAudioParamSmooth(nd.whooshBp.frequency, 380 + swingSpeed * 340, now, 0.04);
+      setAudioParamSmooth(
+        nd.whooshGain.gain,
+        Math.max(0.0002, swingSpeed * 0.042 * revealTrim),
+        now,
+        0.04
+      );
+
+      // Hoist motor whine following quintic smootherstep speed 30*u^2*(1-u)^2 during lowering & raising
+      if (state.phase === 'playing' && (sw.phase === 'lowering' || sw.phase === 'raising')) {
+        const u = Math.max(0, Math.min(1, sw.phaseT || 0));
+        const velNorm = Math.min(1, (30 * u * u * (1 - u) * (1 - u)) / 1.875);
+        const pitch =
+          sw.phase === 'lowering' ? 215 - u * 68 : 158 + u * 112;
+        setAudioParamSmooth(nd.wOsc1.frequency, pitch, now, 0.035);
+        setAudioParamSmooth(nd.wOsc2.frequency, pitch * 2, now, 0.035);
+        setAudioParamSmooth(nd.winchGain.gain, Math.max(0.0003, velNorm * 0.046), now, 0.035);
+      } else {
+        setAudioParamSmooth(nd.winchGain.gain, 0.0001, now, 0.04);
+      }
     }
   }
 
@@ -519,6 +1602,8 @@
         columnSlides: [],
         occluders: [],
         lastVisibleActiveCount: 0,
+        prevBlinkOn: false,
+        prevBumpIdx: 0,
       };
       cubes.forEach((c) => {
         c.wx = c.x;
@@ -530,6 +1615,7 @@
     if (levelId === 'ship') {
       const chanAng = 0.26;
       const initHalf = 11.5 + G * 0.9;
+      state.nextSeagullAtSec = 1.3 + Math.random() * 1.4;
       state.ship = {
         dir: 1,
         u: 0,
@@ -544,6 +1630,7 @@
         heaveZ: 0,
         roll3D: 0,
         pitch3D: 0,
+        hornPlayedThisRound: false,
       };
       const mid = (G - 1) * 0.5;
       const cosH = Math.cos(chanAng);
@@ -561,6 +1648,7 @@
     }
 
     if (levelId === 'carriers') {
+      state.nextRatSqueakAtSec = 2.4 + Math.random() * 2.2;
       const ratCount = 6;
       const furs = ['#5c626d', '#6e5d4f', '#4e5561', '#7d6b5d'];
       const cx = (G - 1) / 2;
@@ -581,6 +1669,7 @@
     }
 
     if (levelId === 'sway') {
+      state.nextBirdChirpAtSec = 0.95 + Math.random() * 1.4;
       state.sway = {
         phase: 'swinging',
         platformZ: 0,
@@ -991,23 +2080,44 @@
       wy: CONVEYOR_CENTER_Y + item.beltLat,
       wz: item.z,
       beltS: item.beltS,
+      fallTriggerS: item.beltS,
       beltLat: item.beltLat,
       localYaw: item.localYaw,
       renderYaw: item.localYaw,
+      tumbleSpin: (idx % 2 === 0 ? 1 : -1) * (0.55 + (idx % 3) * 0.18),
+      dropSoundCycle: -1,
       onConveyor: true,
       visibleOnBelt: false,
       carriedBy: -1,
       order: idx + 1,
     }));
 
-    const streamSpan = Math.max(...cubes.map((c) => -c.beltS));
+    // Ensure upper stacked boxes never start falling before their supporting base box tips over the roller
+    for (let zLayer = 1; zLayer <= 3; zLayer++) {
+      for (let i = 0; i < cubes.length; i++) {
+        const c = cubes[i];
+        if (c.z !== zLayer) continue;
+        let minSupportS = c.beltS;
+        for (let j = 0; j < cubes.length; j++) {
+          const b = cubes[j];
+          if (b.z >= c.z) continue;
+          if (Math.hypot(b.beltS - c.beltS, b.beltLat - c.beltLat) < 0.96) {
+            minSupportS = Math.min(minSupportS, b.fallTriggerS);
+          }
+        }
+        c.fallTriggerS = minSupportS;
+      }
+    }
+
+    const streamSpan = Math.max(...cubes.map((c) => -c.fallTriggerS));
     const sirenDuration = 1.45;
     const beltSpeed = 2.65;
-    const totalTravel = CONVEYOR_EXIT_X + 0.65 - startX0 + streamSpan;
+    // Extra travel past CONVEYOR_EXIT_X so even the last 3-high stack tumbles completely down into the drop chute
+    const totalTravel = CONVEYOR_EXIT_X + 2.48 - startX0 + streamSpan;
     const passDuration = totalTravel / beltSpeed;
     const pauseAfterPass = 0.55;
     // Sped-up conveyor replay duration when solved (~3.4x faster than normal belt speed!)
-    const fastReplaySec = Math.min(3.15, Math.max(2.1, totalTravel / 8.8));
+    const fastReplaySec = Math.min(3.25, Math.max(2.2, totalTravel / 9.1));
 
     state.conveyor = {
       streamSpan,
@@ -1396,7 +2506,16 @@
       if (c.carriedBy === -1) stationaryOccupied.add(`${c.x},${c.y}`);
     });
 
-    // Scurrying Rats on the Movers level
+    // Scurrying Rats on the Movers level + sparse, subtle occasional squeak
+    if (
+      state.phase === 'playing' &&
+      state.rats.length > 0 &&
+      tSec >= (state.nextRatSqueakAtSec || 2.5)
+    ) {
+      state.nextRatSqueakAtSec = tSec + 4.4 + Math.random() * 3.8;
+      playSubtleRatSqueak();
+    }
+
     for (const r of state.rats) {
       if (tSec < r.pauseUntil) continue;
       const dx = r.tx - r.wx;
@@ -1425,7 +2544,16 @@
       }
     }
 
-    // Swooping & Crate-Hopping Birds
+    // Swooping & Crate-Hopping Birds + daylight bird chirps
+    if (
+      state.phase === 'playing' &&
+      state.birds.length > 0 &&
+      tSec >= (state.nextBirdChirpAtSec || 1.2)
+    ) {
+      state.nextBirdChirpAtSec = tSec + 2.5 + Math.random() * 2.7;
+      playBirdChirpSound();
+    }
+
     const cx = (G - 1) / 2;
     const isSway = state.activeLevelId === 'sway' && state.sway;
     const swayZ = isSway ? state.sway.platformZ : 0;
@@ -1571,6 +2699,7 @@
             act.cube.wz = act.startZ + (act.tz - act.startZ) * ease + arc;
 
             if (act.t >= 1) {
+              playBoxPutDownSound(act.tz);
               act.cube.x = act.tx;
               act.cube.y = act.ty;
               act.cube.z = act.tz;
@@ -1676,10 +2805,15 @@
             moverFootprints.add(`${chosen.nx},${chosen.ny}`);
           }
         } else {
+          const prevStepIdx = Math.floor(mv.walkPhase / Math.PI);
           mv.moveT = Math.min(1, mv.moveT + dtSec * mv.speed);
           mv.wx = mv.fromX + (mv.toX - mv.fromX) * mv.moveT;
           mv.wy = mv.fromY + (mv.toY - mv.fromY) * mv.moveT;
           mv.walkPhase += dtSec * 11.5;
+          const curStepIdx = Math.floor(mv.walkPhase / Math.PI);
+          if (curStepIdx > prevStepIdx) {
+            playFootstepSound(curStepIdx, mv.id);
+          }
         }
 
         if (mv.cube && !mv.action) {
@@ -1713,6 +2847,15 @@
     const sh = state.ship;
 
     if (state.phase === 'playing') {
+      if (!sh.hornPlayedThisRound) {
+        sh.hornPlayedThisRound = true;
+        playShipRoundStartHorn();
+      }
+      if (tSec >= (state.nextSeagullAtSec || 1.4)) {
+        state.nextSeagullAtSec = tSec + 2.9 + Math.random() * 3.1;
+        playSeagullCallSound();
+      }
+
       if (sh.inPause) {
         sh.pauseTimer += dtSec;
         if (sh.pauseTimer >= sh.pauseDuration) {
@@ -1834,6 +2977,40 @@
     }
   }
 
+  function positionConveyorCubeWithDrop(c, conv, travel, playDropAudio, cycleTag) {
+    const rawX = conv.startX0 + c.beltS + travel;
+    const trigS = c.fallTriggerS !== undefined ? c.fallTriggerS : c.beltS;
+    const overU = conv.startX0 + trigS + travel - CONVEYOR_EXIT_X;
+
+    c.wy = CONVEYOR_CENTER_Y + c.beltLat;
+
+    if (overU <= 0) {
+      c.wx = rawX;
+      c.wz = c.z;
+      c.renderYaw = c.localYaw || 0;
+      c.visibleOnBelt = rawX >= CONVEYOR_ENTRY_X - 0.58;
+      return;
+    }
+
+    // Parcel tips over the spinning head roller and arcs downward into the sunken floor drop chute!
+    const tipFrac = Math.min(1, overU / 0.26);
+    const airT = Math.max(0, overU - 0.26) / Math.max(1.2, conv.beltSpeed);
+    const stackSep = 1 - Math.min(0.14, c.z * 0.055);
+    const dropZ = (tipFrac * tipFrac * 0.13 + 0.88 * airT + 8.6 * airT * airT) * stackSep;
+
+    c.wx = rawX - overU + Math.min(1.2, overU * 0.63);
+    c.wz = c.z - dropZ;
+    c.renderYaw = (c.localYaw || 0) + airT * (c.tumbleSpin || 0.6);
+
+    if (playDropAudio && c.wz < -0.52 && c.dropSoundCycle !== cycleTag) {
+      c.dropSoundCycle = cycleTag;
+      playConveyorDropThud();
+    }
+
+    // Culled only once completely deep inside the sunken chute below the foreground rim mask (zRim = -0.46)
+    c.visibleOnBelt = rawX >= CONVEYOR_ENTRY_X - 0.58 && c.wz >= -2.55;
+  }
+
   function updateConveyorBelt(dtSec, tSec, nowMs) {
     const conv = state.conveyor;
     if (state.phase === 'reveal') {
@@ -1843,15 +3020,15 @@
       const fastPassSec = Math.max(1.2, (conv.revealDurationMs - 300) / 1000);
       const fastSpeed = conv.totalTravel / fastPassSec;
       const travel = Math.min(conv.totalTravel, revSec * fastSpeed);
+      const tickStep = 0.62;
+      const prevSlat = Math.floor(conv.beltScroll / tickStep);
       conv.beltScroll += dtSec * fastSpeed;
+      if (Math.floor(conv.beltScroll / tickStep) > prevSlat && travel < conv.totalTravel) {
+        playConveyorRollerTick(true);
+      }
 
       for (const c of state.cubes) {
-        c.wx = conv.startX0 + c.beltS + travel;
-        c.wy = CONVEYOR_CENTER_Y + c.beltLat;
-        c.wz = c.z;
-        c.renderYaw = c.localYaw || 0;
-        c.visibleOnBelt =
-          c.wx >= CONVEYOR_ENTRY_X - 0.58 && c.wx <= CONVEYOR_EXIT_X + 0.58;
+        positionConveyorCubeWithDrop(c, conv, travel, false, -2);
       }
       return;
     }
@@ -1883,14 +3060,14 @@
     const passElapsed = cycleSec - conv.sirenDuration;
     if (passElapsed <= conv.passDuration) {
       const travel = passElapsed * conv.beltSpeed;
+      const tickStep = 0.62;
+      const prevSlat = Math.floor(conv.beltScroll / tickStep);
       conv.beltScroll += dtSec * conv.beltSpeed;
+      if (Math.floor(conv.beltScroll / tickStep) > prevSlat) {
+        playConveyorRollerTick(false);
+      }
       for (const c of state.cubes) {
-        c.wx = conv.startX0 + c.beltS + travel;
-        c.wy = CONVEYOR_CENTER_Y + c.beltLat;
-        c.wz = c.z;
-        c.renderYaw = c.localYaw || 0;
-        c.visibleOnBelt =
-          c.wx >= CONVEYOR_ENTRY_X - 0.55 && c.wx <= CONVEYOR_EXIT_X + 0.55;
+        positionConveyorCubeWithDrop(c, conv, travel, true, cycleIndex);
       }
     } else {
       // Brief clear belt pause before red siren & automatic replay!
@@ -2073,6 +3250,7 @@
           sw.lastDropSide = dirSign;
           sw.droppedCount += 1;
           sw.nextDropAtSec = tSec + 0.82;
+          playBoxSlideSound(0.38, 1.12);
         }
       }
 
@@ -2129,6 +3307,7 @@
         sw.droppedCount = 0;
         sw.nextDropAtSec = tSec + 1.55;
         sw.swingStopAtSec = tSec + 7.2;
+        playCraneHoistLatchSound();
       }
     }
   }
@@ -2341,6 +3520,9 @@
           startMs: nowMs,
           durationMs: 520,
         });
+        if (state.activeLevelId === 'slide') {
+          playBoxSlideSound(0.5, col.length === 2 ? 0.92 : 1.04);
+        }
         state.nextSlideAtMs = nowMs + 680;
         return;
       }
@@ -2354,6 +3536,10 @@
     canvas: document.getElementById('cube-canvas'),
     centerFlip: document.getElementById('center-flip'),
     centerFlipIcon: document.getElementById('center-flip-icon'),
+    centerMute: document.getElementById('center-mute'),
+    centerMuteIcon: document.getElementById('center-mute-icon'),
+    centerMuteOn: document.getElementById('center-mute-on'),
+    centerMuteOff: document.getElementById('center-mute-off'),
 
     startOverlay: document.getElementById('start-overlay'),
     startCard: document.getElementById('start-card'),
@@ -2451,6 +3637,16 @@
     const deg = state.centerRotStep * 90;
     dom.centerFlipIcon.style.transform = `rotate(${deg}deg)`;
     dom.startCard.style.transform = `rotate(${deg}deg)`;
+
+    if (dom.centerMute) {
+      const muted = Boolean(state.muted);
+      dom.centerMute.classList.toggle('is-muted', muted);
+      dom.centerMute.setAttribute('aria-pressed', muted ? 'true' : 'false');
+      dom.centerMute.setAttribute('aria-label', muted ? 'Unmute Sound' : 'Mute Sound');
+      if (dom.centerMuteOn) dom.centerMuteOn.hidden = muted;
+      if (dom.centerMuteOff) dom.centerMuteOff.hidden = !muted;
+      if (dom.centerMuteIcon) dom.centerMuteIcon.style.transform = `rotate(${deg}deg)`;
+    }
   }
 
   function setPlayerControlsState(playerNum, { disabled, grayedOut }) {
@@ -2476,8 +3672,18 @@
     }
   }
 
+  function clearVanDriveOffTimer() {
+    if (state.vanDriveOffTimerId) {
+      clearTimeout(state.vanDriveOffTimerId);
+      state.vanDriveOffTimerId = null;
+    }
+    state.vanDrivingOff = false;
+  }
+
   function showGameOverScreen() {
     clearPendingRevealTimer();
+    clearVanDriveOffTimer();
+    stopAmbientAudio();
     state.phase = 'gameover';
     clearVerdictStamp(1);
     clearVerdictStamp(2);
@@ -2488,6 +3694,7 @@
     const outcome = s1 > s2 ? 'P1 Wins!' : s2 > s1 ? 'P2 Wins!' : 'Tie Game!';
     dom.startHeading.textContent = `${outcome} (${s1}–${s2})`;
     dom.startHeading.hidden = false;
+    dom.startOverlay.classList.remove('is-driving-away');
     dom.startOverlay.hidden = false;
   }
 
@@ -2496,7 +3703,7 @@
     clearPendingRevealTimer();
     const currentLevelIdx = Math.max(0, Math.floor((state.round - 1) / ROUNDS_PER_LEVEL));
     const nextLevelStartRound = (currentLevelIdx + 1) * ROUNDS_PER_LEVEL + 1;
-    playClickTone(1, 10, false);
+    playClickTone(1, 10, false, false);
     pulseHaptic(15);
 
     if (nextLevelStartRound > state.totalRounds) {
@@ -2508,14 +3715,34 @@
   }
 
   function startMatchWithDifficulty(diffKey) {
+    if (state.vanDrivingOff) return;
     clearPendingRevealTimer();
+    clearVanDriveOffTimer();
+
+    ensureAudio();
+    playVanDriveAwaySound();
+    pulseHaptic([16, 24, 18]);
+
     state.difficulty = diffKey;
     state.players[1].score = 0;
     state.players[2].score = 0;
     state.round = 0;
-    dom.startOverlay.hidden = true;
     renderScoreBadges(0);
     nextRound();
+
+    // Keep overlay visible while the mail van puffs exhaust and drives forward out of the way!
+    state.vanDrivingOff = true;
+    dom.startOverlay.hidden = false;
+    dom.startOverlay.classList.remove('is-driving-away');
+    void dom.startOverlay.offsetWidth;
+    dom.startOverlay.classList.add('is-driving-away');
+
+    state.vanDriveOffTimerId = setTimeout(() => {
+      state.vanDriveOffTimerId = null;
+      state.vanDrivingOff = false;
+      dom.startOverlay.hidden = true;
+      dom.startOverlay.classList.remove('is-driving-away');
+    }, 700);
   }
 
   function applyVerdictStamp(playerNum, kind) {
@@ -2606,7 +3833,7 @@
     }
 
     if (player.count !== prev || resetToZero) {
-      playClickTone(playerNum, player.count, delta < 0 || resetToZero);
+      playClickTone(playerNum, player.count, delta < 0, resetToZero);
       pulseHaptic(10);
       syncSinglePlayerCount(playerNum);
     }
@@ -2615,14 +3842,14 @@
   function lockInGuess(playerNum) {
     if (state.phase === 'reveal') return;
     if (state.phase !== 'playing') {
-      playStampPressSound();
+      playStampPressSound(playerNum);
       pulseHaptic(12);
       return;
     }
     const now = performance.now();
     if (isPlayerPenalized(playerNum, now)) return;
 
-    playStampPressSound();
+    playStampPressSound(playerNum);
     const player = state.players[playerNum];
     if (player.count === state.targetCount) {
       finishRound(playerNum);
@@ -3044,16 +4271,309 @@
     const y0 = CONVEYOR_CENTER_Y - 1.44;
     const y1 = CONVEYOR_CENTER_Y + 1.44;
     const xStart = CONVEYOR_ENTRY_X - 0.95;
-    const xEnd = CONVEYOR_EXIT_X + 0.95;
+    const xDrop = CONVEYOR_EXIT_X;
 
-    // Steel support legs beneath belt
-    ctx.strokeStyle = 'rgba(71, 85, 105, 0.65)';
-    ctx.lineWidth = Math.max(3, cam.scale * 0.12);
+    // 1. 3D Postal Automated Sorting Hall Epoxy Floor (zFloor = -0.82) & Cutaway Rim
+    const zFloor = -0.82;
+    const zWallTop = 3.56;
+    const fX0 = CONVEYOR_ENTRY_X - 1.22;
+    const fX1 = xDrop + 2.02;
+    const fY0 = CONVEYOR_CENTER_Y - 2.38;
+    const fY1 = CONVEYOR_CENTER_Y + 2.28;
+
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(fX0, fY0, zFloor, cam),
+        projectPoint3D(fX1, fY0, zFloor, cam),
+        projectPoint3D(fX1, fY1, zFloor, cam),
+        projectPoint3D(fX0, fY1, zFloor, cam),
+      ],
+      '#dfe5ec',
+      '#7b8a9e',
+      1.3
+    );
+
+    // Cutaway floor slab thickness along front-left (y = fY1) & front-right (x = fX1)
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(fX0, fY1, zFloor, cam),
+        projectPoint3D(fX1, fY1, zFloor, cam),
+        projectPoint3D(fX1, fY1, zFloor - 0.12, cam),
+        projectPoint3D(fX0, fY1, zFloor - 0.12, cam),
+      ],
+      '#b6c0cd',
+      '#7b8a9e',
+      1
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(fX1, fY0, zFloor, cam),
+        projectPoint3D(fX1, fY1, zFloor, cam),
+        projectPoint3D(fX1, fY1, zFloor - 0.12, cam),
+        projectPoint3D(fX1, fY0, zFloor - 0.12, cam),
+      ],
+      '#9da9b9',
+      '#7b8a9e',
+      1
+    );
+
+    // Subtle epoxy floor expansion grid & yellow pedestrian walkway safety line
+    ctx.strokeStyle = 'rgba(100, 116, 139, 0.24)';
+    ctx.lineWidth = 1;
+    for (let gx = Math.ceil(fX0); gx <= Math.floor(fX1); gx += 1.5) {
+      const p0 = projectPoint3D(gx, fY0 + 0.06, zFloor + 0.004, cam);
+      const p1 = projectPoint3D(gx, fY1 - 0.06, zFloor + 0.004, cam);
+      ctx.beginPath();
+      ctx.moveTo(p0.sx, p0.sy);
+      ctx.lineTo(p1.sx, p1.sy);
+      ctx.stroke();
+    }
+    const walkA = projectPoint3D(fX0 + 0.2, y1 + 0.44, zFloor + 0.006, cam);
+    const walkB = projectPoint3D(xDrop - 0.25, y1 + 0.44, zFloor + 0.006, cam);
+    ctx.strokeStyle = 'rgba(234, 179, 8, 0.72)';
+    ctx.lineWidth = Math.max(1.6, cam.scale * 0.06);
+    ctx.beginPath();
+    ctx.moveTo(walkA.sx, walkA.sy);
+    ctx.lineTo(walkB.sx, walkB.sy);
+    ctx.stroke();
+
+    // 2. Back-Left Bulkhead Wall (x = fX0) & Back-Right Sorting Hall Wall (y = fY0)
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(fX0, fY0, zFloor, cam),
+        projectPoint3D(fX0, fY1, zFloor, cam),
+        projectPoint3D(fX0, fY1, zWallTop, cam),
+        projectPoint3D(fX0, fY0, zWallTop, cam),
+      ],
+      '#e4eaf1',
+      '#7b8a9e',
+      1.3
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(fX0, fY0, zFloor, cam),
+        projectPoint3D(fX0, fY1, zFloor, cam),
+        projectPoint3D(fX0, fY1, 0.28, cam),
+        projectPoint3D(fX0, fY0, 0.28, cam),
+      ],
+      '#94a3b8',
+      null,
+      0
+    );
+
+    // Back-Right Sorting Hall Wall (y = fY0) + Clerestory Factory Windows + Belt Control Panel
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(fX0, fY0, zFloor, cam),
+        projectPoint3D(fX1, fY0, zFloor, cam),
+        projectPoint3D(fX1, fY0, zWallTop, cam),
+        projectPoint3D(fX0, fY0, zWallTop, cam),
+      ],
+      '#eef2f7',
+      '#7b8a9e',
+      1.3
+    );
+    // Lower industrial steel wainscot & Postal Navy/Crimson plant stripes on Back-Right Wall
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(fX0, fY0 + 0.01, zFloor, cam),
+        projectPoint3D(fX1, fY0 + 0.01, zFloor, cam),
+        projectPoint3D(fX1, fY0 + 0.01, 0.34, cam),
+        projectPoint3D(fX0, fY0 + 0.01, 0.34, cam),
+      ],
+      '#b8c4d2',
+      null,
+      0
+    );
+    for (const [zA, zB, col] of [
+      [0.44, 0.62, '#1d4f91'],
+      [0.34, 0.42, '#c8372d'],
+    ]) {
+      fillQuad3D(
+        ctx,
+        [
+          projectPoint3D(fX0 + 0.02, fY0 + 0.015, zA, cam),
+          projectPoint3D(fX1 - 0.02, fY0 + 0.015, zA, cam),
+          projectPoint3D(fX1 - 0.02, fY0 + 0.015, zB, cam),
+          projectPoint3D(fX0 + 0.02, fY0 + 0.015, zB, cam),
+        ],
+        col,
+        null,
+        0
+      );
+    }
+
+    // Steel structural pilasters along Back-Right Wall
+    for (const px of [0.35, 3.35, 6.25]) {
+      fillQuad3D(
+        ctx,
+        [
+          projectPoint3D(px - 0.1, fY0 + 0.02, zFloor, cam),
+          projectPoint3D(px + 0.1, fY0 + 0.02, zFloor, cam),
+          projectPoint3D(px + 0.1, fY0 + 0.02, zWallTop, cam),
+          projectPoint3D(px - 0.1, fY0 + 0.02, zWallTop, cam),
+        ],
+        '#94a3b8',
+        '#475569',
+        0.9
+      );
+    }
+
+    // High Glazed Factory Clerestory Windows on Back-Right Wall
+    for (const [wxA, wxB] of [
+      [0.65, 3.05],
+      [3.65, 5.95],
+    ]) {
+      const wzA = 2.05;
+      const wzB = 3.12;
+      fillQuad3D(
+        ctx,
+        [
+          projectPoint3D(wxA, fY0 + 0.025, wzA, cam),
+          projectPoint3D(wxB, fY0 + 0.025, wzA, cam),
+          projectPoint3D(wxB, fY0 + 0.025, wzB, cam),
+          projectPoint3D(wxA, fY0 + 0.025, wzB, cam),
+        ],
+        '#cfe6fb',
+        '#475569',
+        1.6
+      );
+      // Diagonal daylight glint & steel muntins
+      fillQuad3D(
+        ctx,
+        [
+          projectPoint3D(wxA + 0.18, fY0 + 0.03, wzB - 0.08, cam),
+          projectPoint3D(wxA + 0.62, fY0 + 0.03, wzB - 0.08, cam),
+          projectPoint3D(wxB - 0.25, fY0 + 0.03, wzA + 0.08, cam),
+          projectPoint3D(wxB - 0.68, fY0 + 0.03, wzA + 0.08, cam),
+        ],
+        'rgba(255, 255, 255, 0.48)',
+        null,
+        0
+      );
+      const midX = (wxA + wxB) * 0.5;
+      const midZ = (wzA + wzB) * 0.5;
+      const m0 = projectPoint3D(midX, fY0 + 0.032, wzA, cam);
+      const m1 = projectPoint3D(midX, fY0 + 0.032, wzB, cam);
+      const h0 = projectPoint3D(wxA, fY0 + 0.032, midZ, cam);
+      const h1 = projectPoint3D(wxB, fY0 + 0.032, midZ, cam);
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(m0.sx, m0.sy);
+      ctx.lineTo(m1.sx, m1.sy);
+      ctx.moveTo(h0.sx, h0.sy);
+      ctx.lineTo(h1.sx, h1.sy);
+      ctx.stroke();
+    }
+
+    // Wall-mounted mechanical conveyor control box & indicator lamps
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(1.55, fY0 + 0.05, 0.88, cam),
+        projectPoint3D(2.25, fY0 + 0.05, 0.88, cam),
+        projectPoint3D(2.25, fY0 + 0.05, 1.62, cam),
+        projectPoint3D(1.55, fY0 + 0.05, 1.62, cam),
+      ],
+      '#cbd5e1',
+      '#334155',
+      1.2
+    );
+    const lampRun = projectPoint3D(1.76, fY0 + 0.06, 1.42, cam);
+    const lampSiren = projectPoint3D(2.04, fY0 + 0.06, 1.42, cam);
+    for (const [pt, col] of [
+      [lampRun, state.conveyor.sirenActive ? '#475569' : '#22c55e'],
+      [lampSiren, state.conveyor.sirenActive ? '#ef4444' : '#7f1d1d'],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(pt.sx, pt.sy, Math.max(2.2, cam.scale * 0.085), 0, Math.PI * 2);
+      ctx.fillStyle = col;
+      ctx.fill();
+    }
+
+    // 3. Sunken Floor Parcel Drop-Chute Hopper at Open Belt End (x = xDrop .. xDrop + 1.86)
+    const xCh0 = xDrop - 0.14;
+    const xCh1 = xDrop + 1.86;
+    const yCh0 = CONVEYOR_CENTER_Y - 1.62;
+    const yCh1 = CONVEYOR_CENTER_Y + 1.62;
+    const zRim = -0.46;
+    const zPit = -2.85;
+
+    // Deep dark chute opening & inner back steel walls (drawn behind falling boxes!)
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(xCh0, yCh0, zRim, cam),
+        projectPoint3D(xCh1, yCh0, zRim, cam),
+        projectPoint3D(xCh1, yCh1, zRim, cam),
+        projectPoint3D(xCh0, yCh1, zRim, cam),
+      ],
+      '#0b1320',
+      null,
+      0
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(xCh0, yCh0, zRim, cam),
+        projectPoint3D(xCh1, yCh0, zRim, cam),
+        projectPoint3D(xCh1, yCh0, zPit, cam),
+        projectPoint3D(xCh0, yCh0, zPit, cam),
+      ],
+      '#1e293b',
+      '#0f172a',
+      1
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(xCh0, yCh0, zRim, cam),
+        projectPoint3D(xCh0, yCh1, zRim, cam),
+        projectPoint3D(xCh0, yCh1, zPit, cam),
+        projectPoint3D(xCh0, yCh0, zPit, cam),
+      ],
+      '#162133',
+      '#0f172a',
+      1
+    );
+    // Back chute safety coaming rim (y = yCh0)
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(xCh0, yCh0 - 0.08, zRim, cam),
+        projectPoint3D(xCh1 + 0.08, yCh0 - 0.08, zRim, cam),
+        projectPoint3D(xCh1, yCh0, zRim, cam),
+        projectPoint3D(xCh0, yCh0, zRim, cam),
+      ],
+      '#eab308',
+      '#1e293b',
+      1.1
+    );
+
+    // 4. Heavy Bolted Steel Conveyor Stanchion Legs + Floor Baseplates
     ctx.lineCap = 'round';
-    for (const lx of [0.2, 2.5, 4.8]) {
-      for (const ly of [y0 + 0.08, y1 - 0.08]) {
-        const topP = projectPoint3D(lx, ly, -0.08, cam);
-        const botP = projectPoint3D(lx, ly, -0.72, cam);
+    for (const lx of [0.25, 2.35, 4.45]) {
+      for (const ly of [y0 + 0.1, y1 - 0.1]) {
+        const plate = [
+          projectPoint3D(lx - 0.15, ly - 0.14, zFloor + 0.008, cam),
+          projectPoint3D(lx + 0.15, ly - 0.14, zFloor + 0.008, cam),
+          projectPoint3D(lx + 0.15, ly + 0.14, zFloor + 0.008, cam),
+          projectPoint3D(lx - 0.15, ly + 0.14, zFloor + 0.008, cam),
+        ];
+        fillQuad3D(ctx, plate, '#64748b', '#334155', 0.9);
+
+        const topP = projectPoint3D(lx, ly, -0.09, cam);
+        const botP = projectPoint3D(lx, ly, zFloor + 0.02, cam);
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = Math.max(3.4, cam.scale * 0.13);
         ctx.beginPath();
         ctx.moveTo(topP.sx, topP.sy);
         ctx.lineTo(botP.sx, botP.sy);
@@ -3061,44 +4581,46 @@
       }
     }
 
-    // Back steel guide rail (y = y0)
+    // Back steel guide rail (y = y0, stopping cleanly at open drop-off xDrop)
     const backRail = [
       projectPoint3D(xStart, y0 - 0.08, -0.1, cam),
-      projectPoint3D(xEnd, y0 - 0.08, -0.1, cam),
-      projectPoint3D(xEnd, y0 - 0.08, 0.16, cam),
+      projectPoint3D(xDrop - 0.05, y0 - 0.08, -0.1, cam),
+      projectPoint3D(xDrop - 0.05, y0 - 0.08, 0.16, cam),
       projectPoint3D(xStart, y0 - 0.08, 0.16, cam),
     ];
-    ctx.beginPath();
-    backRail.forEach((p, i) => (i === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-    ctx.closePath();
-    ctx.fillStyle = '#475569';
-    ctx.fill();
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
+    fillQuad3D(ctx, backRail, '#475569', '#1e293b', 1.3);
 
-    // Rubber conveyor belt surface (z = 0)
+    // 5. Exposed 3D Steel Head-Roller Drum at Open Drop-Off End (x = xDrop)
+    const rDrum = 0.11;
+    const zDrum = -0.11;
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(xDrop + rDrum * 0.75, y0 + 0.02, zDrum - rDrum, cam),
+        projectPoint3D(xDrop + rDrum * 0.75, y1 - 0.02, zDrum - rDrum, cam),
+        projectPoint3D(xDrop + rDrum * 0.85, y1 - 0.02, zDrum + rDrum * 0.9, cam),
+        projectPoint3D(xDrop + rDrum * 0.85, y0 + 0.02, zDrum + rDrum * 0.9, cam),
+      ],
+      '#94a3b8',
+      '#334155',
+      1.2
+    );
+
+    // Rubber conveyor belt surface (z = 0, ending at open drop-off lip xDrop!)
     const beltBed = [
       projectPoint3D(xStart, y0, 0, cam),
-      projectPoint3D(xEnd, y0, 0, cam),
-      projectPoint3D(xEnd, y1, 0, cam),
+      projectPoint3D(xDrop, y0, 0, cam),
+      projectPoint3D(xDrop, y1, 0, cam),
       projectPoint3D(xStart, y1, 0, cam),
     ];
-    ctx.beginPath();
-    beltBed.forEach((p, i) => (i === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-    ctx.closePath();
-    ctx.fillStyle = '#1f2937';
-    ctx.fill();
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
+    fillQuad3D(ctx, beltBed, '#1f2937', '#0f172a', 1.6);
 
     // Scrolling belt slats & directional chevrons
     const slatSpacing = 0.85;
     const offset = ((state.conveyor.beltScroll % slatSpacing) + slatSpacing) % slatSpacing;
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
     ctx.lineWidth = 1.3;
-    for (let sx = xStart + offset; sx <= xEnd - 0.05; sx += slatSpacing) {
+    for (let sx = xStart + offset; sx <= xDrop - 0.06; sx += slatSpacing) {
       const pA = projectPoint3D(sx, y0 + 0.08, 0.01, cam);
       const pB = projectPoint3D(sx, y1 - 0.08, 0.01, cam);
       ctx.beginPath();
@@ -3106,68 +4628,79 @@
       ctx.lineTo(pB.sx, pB.sy);
       ctx.stroke();
 
-      // Subtle chevron arrow pointing along belt direction (+x)
-      const cL = projectPoint3D(sx - 0.16, CONVEYOR_CENTER_Y - 0.45, 0.012, cam);
-      const cM = projectPoint3D(sx + 0.14, CONVEYOR_CENTER_Y, 0.012, cam);
-      const cR = projectPoint3D(sx - 0.16, CONVEYOR_CENTER_Y + 0.45, 0.012, cam);
-      ctx.beginPath();
-      ctx.moveTo(cL.sx, cL.sy);
-      ctx.lineTo(cM.sx, cM.sy);
-      ctx.lineTo(cR.sx, cR.sy);
-      ctx.stroke();
+      // Subtle chevron arrow pointing along belt direction (+x) toward drop-off
+      if (sx <= xDrop - 0.22) {
+        const cL = projectPoint3D(sx - 0.16, CONVEYOR_CENTER_Y - 0.45, 0.012, cam);
+        const cM = projectPoint3D(sx + 0.14, CONVEYOR_CENTER_Y, 0.012, cam);
+        const cR = projectPoint3D(sx - 0.16, CONVEYOR_CENTER_Y + 0.45, 0.012, cam);
+        ctx.beginPath();
+        ctx.moveTo(cL.sx, cL.sy);
+        ctx.lineTo(cM.sx, cM.sy);
+        ctx.lineTo(cR.sx, cR.sy);
+        ctx.stroke();
+      }
     }
 
-    // Front steel side-frame skirt (below belt surface so it never blocks boxes)
+    // Front steel side-frame skirt + spinning head-roller end hub at (xDrop, y1 + 0.06)
     const frontSkirt = [
       projectPoint3D(xStart, y1 + 0.06, -0.22, cam),
-      projectPoint3D(xEnd, y1 + 0.06, -0.22, cam),
-      projectPoint3D(xEnd, y1 + 0.06, 0.1, cam),
-      projectPoint3D(xStart, y1 + 0.06, 0.1, cam),
+      projectPoint3D(xDrop, y1 + 0.06, -0.22, cam),
+      projectPoint3D(xDrop, y1 + 0.06, 0.09, cam),
+      projectPoint3D(xStart, y1 + 0.06, 0.09, cam),
     ];
+    fillQuad3D(ctx, frontSkirt, '#64748b', '#1e293b', 1.3);
+
+    const hubPt = projectPoint3D(xDrop + 0.02, y1 + 0.07, -0.11, cam);
+    const hubR = Math.max(3.6, cam.scale * 0.13);
     ctx.beginPath();
-    frontSkirt.forEach((p, i) => (i === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-    ctx.closePath();
-    ctx.fillStyle = '#64748b';
+    ctx.arc(hubPt.sx, hubPt.sy, hubR, 0, Math.PI * 2);
+    ctx.fillStyle = '#cbd5e1';
     ctx.fill();
     ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    const spokeAng = state.conveyor.beltScroll * 5.2;
+    ctx.beginPath();
+    ctx.moveTo(
+      hubPt.sx - Math.cos(spokeAng) * hubR * 0.78,
+      hubPt.sy - Math.sin(spokeAng) * hubR * 0.78
+    );
+    ctx.lineTo(
+      hubPt.sx + Math.cos(spokeAng) * hubR * 0.78,
+      hubPt.sy + Math.sin(spokeAng) * hubR * 0.78
+    );
+    ctx.strokeStyle = '#334155';
     ctx.lineWidth = 1.3;
     ctx.stroke();
 
-    // Entry & Exit Hood back walls + dark tunnel interiors (drawn behind boxes)
+    // Entry Hood back wall + dark tunnel interior (no Exit Hood — right end is open drop-off!)
     const hoodH = CONVEYOR_HOOD_H;
-    for (const [hx0, hx1] of [
-      [CONVEYOR_ENTRY_X - 1.15, CONVEYOR_ENTRY_X + 0.05],
-      [CONVEYOR_EXIT_X - 0.05, CONVEYOR_EXIT_X + 1.15],
-    ]) {
-      const backWall = [
+    const hx0 = CONVEYOR_ENTRY_X - 1.15;
+    const hx1 = CONVEYOR_ENTRY_X + 0.05;
+    fillQuad3D(
+      ctx,
+      [
         projectPoint3D(hx0, y0 - 0.1, 0, cam),
         projectPoint3D(hx1, y0 - 0.1, 0, cam),
         projectPoint3D(hx1, y0 - 0.1, hoodH, cam),
         projectPoint3D(hx0, y0 - 0.1, hoodH, cam),
-      ];
-      ctx.beginPath();
-      backWall.forEach((p, i) => (i === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-      ctx.closePath();
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fill();
-      ctx.strokeStyle = '#1e3a5f';
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-
-      // Dark inner tunnel backplate
-      const innerX = hx0 < 0 ? hx0 + 0.05 : hx1 - 0.05;
-      const darkPlate = [
-        projectPoint3D(innerX, y0 - 0.06, 0, cam),
-        projectPoint3D(innerX, y1 + 0.06, 0, cam),
-        projectPoint3D(innerX, y1 + 0.06, hoodH - 0.05, cam),
-        projectPoint3D(innerX, y0 - 0.06, hoodH - 0.05, cam),
-      ];
-      ctx.beginPath();
-      darkPlate.forEach((p, i) => (i === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-      ctx.closePath();
-      ctx.fillStyle = '#111827';
-      ctx.fill();
-    }
+      ],
+      '#cbd5e1',
+      '#1e3a5f',
+      1.3
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(hx0 + 0.05, y0 - 0.06, 0, cam),
+        projectPoint3D(hx0 + 0.05, y1 + 0.06, 0, cam),
+        projectPoint3D(hx0 + 0.05, y1 + 0.06, hoodH - 0.05, cam),
+        projectPoint3D(hx0 + 0.05, y0 - 0.06, hoodH - 0.05, cam),
+      ],
+      '#111827',
+      null,
+      0
+    );
 
     // Crimson siren wash on the conveyor entry floor when siren is active!
     if (state.conveyor.sirenActive) {
@@ -3370,85 +4903,137 @@
     ctx.restore();
   }
 
-  function drawConveyorExitHood(ctx, cam, alphaScale) {
-    if (alphaScale <= 0.02) return;
-    ctx.save();
-    ctx.globalAlpha *= alphaScale;
+  // Foreground rim & floor mask of the Sunken Mail Drop-Chute Hopper so falling boxes plunge inside the chute!
+  function drawConveyorDropChuteForeground(ctx, cam) {
+    const xDrop = CONVEYOR_EXIT_X;
+    const zFloor = -0.82;
+    const zRim = -0.46;
+    const fX1 = xDrop + 2.02;
+    const fY0 = CONVEYOR_CENTER_Y - 2.38;
+    const fY1 = CONVEYOR_CENTER_Y + 2.28;
+    const xCh0 = xDrop - 0.14;
+    const xCh1 = xDrop + 1.86;
+    const yCh0 = CONVEYOR_CENTER_Y - 1.62;
+    const yCh1 = CONVEYOR_CENTER_Y + 1.62;
 
-    const y0 = CONVEYOR_CENTER_Y - 1.54;
-    const y1 = CONVEYOR_CENTER_Y + 1.54;
-    const hx0 = CONVEYOR_EXIT_X - 0.05;
-    const hx1 = CONVEYOR_EXIT_X + 1.15;
-    const hoodH = CONVEYOR_HOOD_H;
-
-    // Dark hanging rubber strip curtains at exit mouth (x = hx0)
-    const strips = 6;
-    for (let s = 0; s < strips; s++) {
-      const syA = y0 + 0.08 + (s / strips) * (y1 - y0 - 0.16);
-      const syB = syA + ((y1 - y0 - 0.16) / strips) * 0.86;
-      const stripQuad = [
-        projectPoint3D(hx0, syA, 0.05, cam),
-        projectPoint3D(hx0, syB, 0.05, cam),
-        projectPoint3D(hx0, syB, hoodH - 0.28, cam),
-        projectPoint3D(hx0, syA, hoodH - 0.28, cam),
-      ];
-      ctx.beginPath();
-      stripQuad.forEach((p, i) => (i === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(30, 41, 59, 0.76)';
-      ctx.fill();
-    }
-
-    // Exit Hood front white postal wall (y = y1)
-    const frontWall = [
-      projectPoint3D(hx0, y1, 0, cam),
-      projectPoint3D(hx1, y1, 0, cam),
-      projectPoint3D(hx1, y1, hoodH, cam),
-      projectPoint3D(hx0, y1, hoodH, cam),
-    ];
+    // 1. Re-paint the sorting hall floor strip & front cutaway slab directly in front of the sunken chute
+    // so parcels dropping below zRim vanish underground behind the front chute rim instead of popping!
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(xCh0 - 0.1, yCh1, zFloor, cam),
+        projectPoint3D(fX1, yCh1, zFloor, cam),
+        projectPoint3D(fX1, fY1, zFloor, cam),
+        projectPoint3D(xCh0 - 0.1, fY1, zFloor, cam),
+      ],
+      '#dfe5ec',
+      null,
+      0
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(xCh1, yCh0 - 0.05, zFloor, cam),
+        projectPoint3D(fX1, yCh0 - 0.05, zFloor, cam),
+        projectPoint3D(fX1, fY1, zFloor, cam),
+        projectPoint3D(xCh1, fY1, zFloor, cam),
+      ],
+      '#dfe5ec',
+      null,
+      0
+    );
+    // Cleanly mask any box corners extending below the front cutaway slab edge
+    const slabFL0 = projectPoint3D(xCh0 - 0.1, fY1, zFloor - 0.12, cam);
+    const slabFC = projectPoint3D(fX1, fY1, zFloor - 0.12, cam);
+    const slabFR1 = projectPoint3D(fX1, yCh0 - 0.05, zFloor - 0.12, cam);
     ctx.beginPath();
-    frontWall.forEach((p, i) => (i === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
+    ctx.moveTo(slabFL0.sx, slabFL0.sy);
+    ctx.lineTo(slabFC.sx, slabFC.sy);
+    ctx.lineTo(slabFR1.sx, slabFR1.sy);
+    ctx.lineTo(slabFR1.sx, slabFR1.sy + 180);
+    ctx.lineTo(slabFL0.sx, slabFL0.sy + 180);
     ctx.closePath();
-    ctx.fillStyle = '#f8fafc';
+    ctx.fillStyle = '#f3ede2';
     ctx.fill();
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
 
-    for (const [zA, zB, col] of [
-      [1.35, 1.58, '#1d4f91'],
-      [1.16, 1.31, '#c8372d'],
-    ]) {
-      const stripe = [
-        projectPoint3D(hx0, y1 + 0.01, zA, cam),
-        projectPoint3D(hx1, y1 + 0.01, zA, cam),
-        projectPoint3D(hx1, y1 + 0.01, zB, cam),
-        projectPoint3D(hx0, y1 + 0.01, zB, cam),
-      ];
-      ctx.beginPath();
-      stripe.forEach((p, i) => (i === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-      ctx.closePath();
-      ctx.fillStyle = col;
-      ctx.fill();
-    }
+    // Restore front cutaway floor slab edges in front of the chute
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(xCh0 - 0.1, fY1, zFloor, cam),
+        projectPoint3D(fX1, fY1, zFloor, cam),
+        projectPoint3D(fX1, fY1, zFloor - 0.12, cam),
+        projectPoint3D(xCh0 - 0.1, fY1, zFloor - 0.12, cam),
+      ],
+      '#b6c0cd',
+      '#7b8a9e',
+      1
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(fX1, fY0, zFloor, cam),
+        projectPoint3D(fX1, fY1, zFloor, cam),
+        projectPoint3D(fX1, fY1, zFloor - 0.12, cam),
+        projectPoint3D(fX1, fY0, zFloor - 0.12, cam),
+      ],
+      '#9da9b9',
+      '#7b8a9e',
+      1
+    );
 
-    // Exit Hood postal roof (z = hoodH)
-    const roof = [
-      projectPoint3D(hx0, y0, hoodH, cam),
-      projectPoint3D(hx1, y0, hoodH, cam),
-      projectPoint3D(hx1, y1, hoodH, cam),
-      projectPoint3D(hx0, y1, hoodH, cam),
-    ];
-    ctx.beginPath();
-    roof.forEach((p, i) => (i === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-    ctx.closePath();
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fill();
-    ctx.strokeStyle = '#1d4f91';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-
-    ctx.restore();
+    // 2. 3D Raised Postal-Navy & Safety-Yellow Front Coaming Walls of the Drop-Chute Hopper
+    // Front-Left Chute Coaming Wall (y = yCh1 + 0.08)
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(xCh0 - 0.08, yCh1 + 0.08, zFloor, cam),
+        projectPoint3D(xCh1 + 0.08, yCh1 + 0.08, zFloor, cam),
+        projectPoint3D(xCh1 + 0.08, yCh1 + 0.08, zRim, cam),
+        projectPoint3D(xCh0 - 0.08, yCh1 + 0.08, zRim, cam),
+      ],
+      '#1d4f91',
+      '#0f172a',
+      1.2
+    );
+    // Front-Right Chute Coaming Wall (x = xCh1 + 0.08)
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(xCh1 + 0.08, yCh0 - 0.08, zFloor, cam),
+        projectPoint3D(xCh1 + 0.08, yCh1 + 0.08, zFloor, cam),
+        projectPoint3D(xCh1 + 0.08, yCh1 + 0.08, zRim, cam),
+        projectPoint3D(xCh1 + 0.08, yCh0 - 0.08, zRim, cam),
+      ],
+      '#163d73',
+      '#0f172a',
+      1.2
+    );
+    // Top Hazard-Yellow Rim Cap along Front-Left & Front-Right Chute Lip
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(xCh0 - 0.08, yCh1, zRim, cam),
+        projectPoint3D(xCh1 + 0.08, yCh1, zRim, cam),
+        projectPoint3D(xCh1 + 0.08, yCh1 + 0.08, zRim, cam),
+        projectPoint3D(xCh0 - 0.08, yCh1 + 0.08, zRim, cam),
+      ],
+      '#eab308',
+      '#1e293b',
+      1.1
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(xCh1, yCh0 - 0.08, zRim, cam),
+        projectPoint3D(xCh1 + 0.08, yCh0 - 0.08, zRim, cam),
+        projectPoint3D(xCh1 + 0.08, yCh1 + 0.08, zRim, cam),
+        projectPoint3D(xCh1, yCh1 + 0.08, zRim, cam),
+      ],
+      '#ca8a04',
+      '#1e293b',
+      1.1
+    );
   }
 
   function recordTruckQuad(ctx, pts, fill, stroke, lineW, occList, occDepth) {
@@ -4119,46 +5704,7 @@
     }
 
     if (levelId === 'rotate') {
-      const radius = G * 0.76;
-      const steps = 36;
-      ctx.beginPath();
-      for (let i = 0; i <= steps; i++) {
-        const a = (i / steps) * Math.PI * 2;
-        const pt = projectPoint3D(
-          cam.cx + Math.cos(a) * radius,
-          cam.cy + Math.sin(a) * radius,
-          -0.04,
-          cam
-        );
-        if (i === 0) ctx.moveTo(pt.sx, pt.sy);
-        else ctx.lineTo(pt.sx, pt.sy);
-      }
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(29, 79, 145, 0.08)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(29, 79, 145, 0.42)';
-      ctx.lineWidth = 1.8;
-      ctx.stroke();
-
-      for (let i = 0; i < 12; i++) {
-        const a = (i / 12) * Math.PI * 2;
-        const pIn = projectPoint3D(
-          cam.cx + Math.cos(a) * (radius * 0.86),
-          cam.cy + Math.sin(a) * (radius * 0.86),
-          -0.04,
-          cam
-        );
-        const pOut = projectPoint3D(
-          cam.cx + Math.cos(a) * radius,
-          cam.cy + Math.sin(a) * radius,
-          -0.04,
-          cam
-        );
-        ctx.beginPath();
-        ctx.moveTo(pIn.sx, pIn.sy);
-        ctx.lineTo(pOut.sx, pOut.sy);
-        ctx.stroke();
-      }
+      drawTurntableInspectionEnvironment(ctx, cam, G, tSec);
       return;
     }
 
@@ -4168,25 +5714,7 @@
     }
 
     if (levelId === 'carriers') {
-      ctx.strokeStyle = 'rgba(148, 134, 112, 0.35)';
-      ctx.lineWidth = 1.05;
-      for (let x = 0; x < G; x++) {
-        for (let y = 0; y < G; y++) {
-          const tile = [
-            projectPoint3D(x - 0.46, y - 0.46, 0, cam),
-            projectPoint3D(x + 0.46, y - 0.46, 0, cam),
-            projectPoint3D(x + 0.46, y + 0.46, 0, cam),
-            projectPoint3D(x - 0.46, y + 0.46, 0, cam),
-          ];
-          ctx.beginPath();
-          tile.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-          ctx.closePath();
-          ctx.fillStyle =
-            (x + y) % 2 === 0 ? 'rgba(255, 252, 244, 0.72)' : 'rgba(226, 216, 198, 0.55)';
-          ctx.fill();
-          ctx.stroke();
-        }
-      }
+      drawLoadingDockEnvironment(ctx, cam, G);
       return;
     }
 
@@ -4307,6 +5835,713 @@
       ctx.lineWidth = lineW || 1.2;
       ctx.stroke();
     }
+  }
+
+  // Stationary Postal Weigh-Station & Inspection Room around the Spinning 3D Mechanical Turntable ('rotate')
+  function drawTurntableInspectionEnvironment(ctx, cam, G, tSec) {
+    // Stationary room camera so walls stay fixed while the 3D brass-rimmed turntable spins inside!
+    const roomCam = {
+      ...cam,
+      cosYaw: Math.cos(BASE_YAW),
+      sinYaw: Math.sin(BASE_YAW),
+    };
+
+    const radius = G * 0.75;
+    const rPad = radius + 0.36;
+    const rMin = cam.cx - rPad;
+    const rMax = cam.cx + rPad;
+    const zFloor = -0.32;
+    const zDado = 0.62;
+    const zWallTop = 2.84;
+
+    // 1. Stationary Weigh-Station Terrazzo/Tile Room Floor (z = zFloor) + Cutaway Slab Apron
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zFloor, roomCam),
+        projectPoint3D(rMax, rMin, zFloor, roomCam),
+        projectPoint3D(rMax, rMax, zFloor, roomCam),
+        projectPoint3D(rMin, rMax, zFloor, roomCam),
+      ],
+      '#e9e3d5',
+      '#8b8270',
+      1.3
+    );
+
+    const tileSteps = G + 3;
+    const tileSpan = (rMax - rMin) / tileSteps;
+    for (let ix = 0; ix < tileSteps; ix++) {
+      for (let iy = 0; iy < tileSteps; iy++) {
+        if ((ix + iy) % 2 === 0) continue;
+        const x0 = rMin + ix * tileSpan;
+        const y0 = rMin + iy * tileSpan;
+        fillQuad3D(
+          ctx,
+          [
+            projectPoint3D(x0, y0, zFloor + 0.003, roomCam),
+            projectPoint3D(x0 + tileSpan, y0, zFloor + 0.003, roomCam),
+            projectPoint3D(x0 + tileSpan, y0 + tileSpan, zFloor + 0.003, roomCam),
+            projectPoint3D(x0, y0 + tileSpan, zFloor + 0.003, roomCam),
+          ],
+          'rgba(173, 184, 176, 0.32)',
+          null,
+          0
+        );
+      }
+    }
+
+    // Cutaway floor slab thickness along front-left (y = rMax) & front-right (x = rMax)
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMax, zFloor, roomCam),
+        projectPoint3D(rMax, rMax, zFloor, roomCam),
+        projectPoint3D(rMax, rMax, zFloor - 0.11, roomCam),
+        projectPoint3D(rMin, rMax, zFloor - 0.11, roomCam),
+      ],
+      '#bfb6a4',
+      '#8b8270',
+      1
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMax, rMin, zFloor, roomCam),
+        projectPoint3D(rMax, rMax, zFloor, roomCam),
+        projectPoint3D(rMax, rMax, zFloor - 0.11, roomCam),
+        projectPoint3D(rMax, rMin, zFloor - 0.11, roomCam),
+      ],
+      '#aca390',
+      '#8b8270',
+      1
+    );
+
+    // 2. Back-Left Weigh-Station Wall (x = rMin): Postal Sage-Steel Dado, Brass Pneumatic Tubes & Rate Chart
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zDado, roomCam),
+        projectPoint3D(rMin, rMax, zDado, roomCam),
+        projectPoint3D(rMin, rMax, zWallTop, roomCam),
+        projectPoint3D(rMin, rMin, zWallTop, roomCam),
+      ],
+      '#f7f3e8',
+      '#858d86',
+      1.3
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zFloor, roomCam),
+        projectPoint3D(rMin, rMax, zFloor, roomCam),
+        projectPoint3D(rMin, rMax, zDado, roomCam),
+        projectPoint3D(rMin, rMin, zDado, roomCam),
+      ],
+      '#8ca398',
+      '#52685e',
+      1.2
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zDado, roomCam),
+        projectPoint3D(rMin, rMax, zDado, roomCam),
+        projectPoint3D(rMin, rMax, zDado + 0.08, roomCam),
+        projectPoint3D(rMin, rMin, zDado + 0.08, roomCam),
+      ],
+      '#475d53',
+      null,
+      0
+    );
+
+    // Brass pneumatic mail-carrier conduit pipes running along Back-Left Wall
+    for (const py of [rMin + 0.65, rMin + 1.02]) {
+      const pBot = projectPoint3D(rMin + 0.04, py, zFloor + 0.05, roomCam);
+      const pTop = projectPoint3D(rMin + 0.04, py, zWallTop - 0.05, roomCam);
+      ctx.strokeStyle = '#b9893e';
+      ctx.lineWidth = Math.max(2.2, cam.scale * 0.085);
+      ctx.beginPath();
+      ctx.moveTo(pBot.sx, pBot.sy);
+      ctx.lineTo(pTop.sx, pTop.sy);
+      ctx.stroke();
+    }
+
+    // Framed Postal Parcel Zone & Weight Rate Chart on Back-Left Wall
+    const chY0 = rMin + 1.65;
+    const chY1 = Math.min(rMax - 0.7, chY0 + 2.45);
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin + 0.03, chY0, 1.05, roomCam),
+        projectPoint3D(rMin + 0.03, chY1, 1.05, roomCam),
+        projectPoint3D(rMin + 0.03, chY1, 2.38, roomCam),
+        projectPoint3D(rMin + 0.03, chY0, 2.38, roomCam),
+      ],
+      '#fffdf7',
+      '#5c4024',
+      1.6
+    );
+    // Navy header banner + horizontal rate rows on chart
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin + 0.04, chY0 + 0.1, 2.08, roomCam),
+        projectPoint3D(rMin + 0.04, chY1 - 0.1, 2.08, roomCam),
+        projectPoint3D(rMin + 0.04, chY1 - 0.1, 2.28, roomCam),
+        projectPoint3D(rMin + 0.04, chY0 + 0.1, 2.28, roomCam),
+      ],
+      '#1d4f91',
+      null,
+      0
+    );
+    ctx.strokeStyle = 'rgba(71, 85, 105, 0.45)';
+    ctx.lineWidth = 1;
+    for (let rz = 1.26; rz <= 1.92; rz += 0.22) {
+      const rA = projectPoint3D(rMin + 0.04, chY0 + 0.14, rz, roomCam);
+      const rB = projectPoint3D(rMin + 0.04, chY1 - 0.14, rz, roomCam);
+      ctx.beginPath();
+      ctx.moveTo(rA.sx, rA.sy);
+      ctx.lineTo(rB.sx, rB.sy);
+      ctx.stroke();
+    }
+
+    // 3. Back-Right Weigh-Station Wall (y = rMin): Frosted Transom Window & Giant Vintage Postal Scale Dial
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zDado, roomCam),
+        projectPoint3D(rMax, rMin, zDado, roomCam),
+        projectPoint3D(rMax, rMin, zWallTop, roomCam),
+        projectPoint3D(rMin, rMin, zWallTop, roomCam),
+      ],
+      '#fcf9f0',
+      '#858d86',
+      1.3
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zFloor, roomCam),
+        projectPoint3D(rMax, rMin, zFloor, roomCam),
+        projectPoint3D(rMax, rMin, zDado, roomCam),
+        projectPoint3D(rMin, rMin, zDado, roomCam),
+      ],
+      '#9ab0a5',
+      '#52685e',
+      1.2
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin, rMin, zDado, roomCam),
+        projectPoint3D(rMax, rMin, zDado, roomCam),
+        projectPoint3D(rMax, rMin, zDado + 0.08, roomCam),
+        projectPoint3D(rMin, rMin, zDado + 0.08, roomCam),
+      ],
+      '#475d53',
+      null,
+      0
+    );
+
+    // High Frosted Transom Window Strip along top of Back-Right Wall
+    const trX0 = rMin + 0.65;
+    const trX1 = rMax - 0.65;
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(trX0, rMin + 0.03, 2.22, roomCam),
+        projectPoint3D(trX1, rMin + 0.03, 2.22, roomCam),
+        projectPoint3D(trX1, rMin + 0.03, 2.66, roomCam),
+        projectPoint3D(trX0, rMin + 0.03, 2.66, roomCam),
+      ],
+      '#d5e9fb',
+      '#52685e',
+      1.5
+    );
+
+    // Vintage Brass-Rimmed Postal Weigh-Scale Dial mounted on Back-Right Wall (connected to turntable pit!)
+    const dialWX = (rMin + rMax) * 0.5;
+    const dialC = projectPoint3D(dialWX, rMin + 0.04, 1.48, roomCam);
+    const dialR = Math.max(9, cam.scale * 0.52);
+    // Steel scale housing column down to dado
+    const colTop = projectPoint3D(dialWX, rMin + 0.03, 1.12, roomCam);
+    const colBot = projectPoint3D(dialWX, rMin + 0.03, zFloor + 0.02, roomCam);
+    ctx.strokeStyle = '#52685e';
+    ctx.lineWidth = Math.max(4, cam.scale * 0.16);
+    ctx.beginPath();
+    ctx.moveTo(colTop.sx, colTop.sy);
+    ctx.lineTo(colBot.sx, colBot.sy);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(dialC.sx, dialC.sy, dialR * 0.88, dialR, -0.18, 0, Math.PI * 2);
+    ctx.fillStyle = '#fffdf7';
+    ctx.fill();
+    ctx.strokeStyle = '#b9893e';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+    // Scale graduation arc + gently quivering crimson weight needle
+    ctx.beginPath();
+    ctx.arc(dialC.sx, dialC.sy, dialR * 0.66, -Math.PI * 0.85, -Math.PI * 0.15);
+    ctx.strokeStyle = '#1d4f91';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    const needleAng = -Math.PI * 0.36 + Math.sin((tSec || 0) * 2.4) * 0.06;
+    ctx.beginPath();
+    ctx.moveTo(dialC.sx, dialC.sy);
+    ctx.lineTo(
+      dialC.sx + Math.cos(needleAng) * dialR * 0.68,
+      dialC.sy + Math.sin(needleAng) * dialR * 0.68
+    );
+    ctx.strokeStyle = '#c8372d';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // 4. Stationary Recessed Circular Turntable Pit Housing in Floor
+    const pitR = radius + 0.11;
+    const steps = 40;
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const pt = projectPoint3D(
+        cam.cx + Math.cos(a) * pitR,
+        cam.cy + Math.sin(a) * pitR,
+        zFloor + 0.015,
+        roomCam
+      );
+      if (i === 0) ctx.moveTo(pt.sx, pt.sy);
+      else ctx.lineTo(pt.sx, pt.sy);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#2c3748';
+    ctx.fill();
+    ctx.strokeStyle = '#b9893e';
+    ctx.lineWidth = 2.1;
+    ctx.stroke();
+
+    // 5. Spinning 3D Mechanical Turntable Platter (uses rotating `cam`!)
+    // Visible front cylindrical steel/brass bevel rim (z = -0.24 .. -0.04)
+    for (let i = 0; i < steps; i++) {
+      const a0 = (i / steps) * Math.PI * 2;
+      const a1 = ((i + 1) / steps) * Math.PI * 2;
+      const aMid = (a0 + a1) * 0.5;
+      const nx = Math.cos(aMid);
+      const ny = Math.sin(aMid);
+      const vis = nx * cam.sinYaw + ny * cam.cosYaw;
+      if (vis <= -0.05) continue;
+
+      const x0 = cam.cx + Math.cos(a0) * radius;
+      const y0 = cam.cy + Math.sin(a0) * radius;
+      const x1 = cam.cx + Math.cos(a1) * radius;
+      const y1 = cam.cy + Math.sin(a1) * radius;
+      const quad = [
+        projectPoint3D(x0, y0, -0.04, cam),
+        projectPoint3D(x1, y1, -0.04, cam),
+        projectPoint3D(x1, y1, -0.24, cam),
+        projectPoint3D(x0, y0, -0.24, cam),
+      ];
+      fillQuad3D(
+        ctx,
+        quad,
+        i % 2 === 0 ? '#5c6b7f' : '#475569',
+        'rgba(30, 41, 59, 0.45)',
+        0.7
+      );
+    }
+
+    // Spinning Turntable Top Platter Deck (z = -0.04)
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const pt = projectPoint3D(
+        cam.cx + Math.cos(a) * radius,
+        cam.cy + Math.sin(a) * radius,
+        -0.04,
+        cam
+      );
+      if (i === 0) ctx.moveTo(pt.sx, pt.sy);
+      else ctx.lineTo(pt.sx, pt.sy);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#d6e0ec';
+    ctx.fill();
+    ctx.strokeStyle = '#1d4f91';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // Inner warm oak/linoleum parcel weighing mat on spinning platter
+    const innerR = radius * 0.87;
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const pt = projectPoint3D(
+        cam.cx + Math.cos(a) * innerR,
+        cam.cy + Math.sin(a) * innerR,
+        -0.038,
+        cam
+      );
+      if (i === 0) ctx.moveTo(pt.sx, pt.sy);
+      else ctx.lineTo(pt.sx, pt.sy);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#f3ece0';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(185, 137, 62, 0.65)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // 24 Rotating degree calibration ticks around platter rim
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const major = i % 2 === 0;
+      const rIn = radius * (major ? 0.88 : 0.92);
+      const pIn = projectPoint3D(
+        cam.cx + Math.cos(a) * rIn,
+        cam.cy + Math.sin(a) * rIn,
+        -0.037,
+        cam
+      );
+      const pOut = projectPoint3D(
+        cam.cx + Math.cos(a) * (radius * 0.985),
+        cam.cy + Math.sin(a) * (radius * 0.985),
+        -0.037,
+        cam
+      );
+      ctx.beginPath();
+      ctx.moveTo(pIn.sx, pIn.sy);
+      ctx.lineTo(pOut.sx, pOut.sy);
+      ctx.strokeStyle = major ? '#1d4f91' : 'rgba(29, 79, 145, 0.48)';
+      ctx.lineWidth = major ? 1.7 : 1.0;
+      ctx.stroke();
+    }
+
+    // Stationary Crimson Index Pointer mounted on front pit housing rim!
+    const idxAng = Math.PI * 0.25;
+    const tipPt = projectPoint3D(
+      cam.cx + Math.cos(idxAng) * (radius + 0.01),
+      cam.cy + Math.sin(idxAng) * (radius + 0.01),
+      -0.02,
+      roomCam
+    );
+    const baseL = projectPoint3D(
+      cam.cx + Math.cos(idxAng - 0.06) * (pitR + 0.14),
+      cam.cy + Math.sin(idxAng - 0.06) * (pitR + 0.14),
+      -0.02,
+      roomCam
+    );
+    const baseR = projectPoint3D(
+      cam.cx + Math.cos(idxAng + 0.06) * (pitR + 0.14),
+      cam.cy + Math.sin(idxAng + 0.06) * (pitR + 0.14),
+      -0.02,
+      roomCam
+    );
+    fillQuad3D(ctx, [tipPt, baseL, baseR], '#c8372d', '#7f1d1d', 1);
+  }
+
+  // 3D Postal Loading Dock & Sorting Warehouse Environment ('carriers' — Movers & Rats)
+  function drawLoadingDockEnvironment(ctx, cam, G) {
+    const dMin = -0.92;
+    const dMax = G - 1 + 0.92;
+    const zDockBot = -0.34;
+    const zDado = 0.56;
+    const zWallTop = 2.86;
+
+    // 1. Poured Concrete Loading-Dock Platform Slab (z = 0) & Front Raised Dock Wall + Rubber Bumpers
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dMin, dMin, 0, cam),
+        projectPoint3D(dMax, dMin, 0, cam),
+        projectPoint3D(dMax, dMax, 0, cam),
+        projectPoint3D(dMin, dMax, 0, cam),
+      ],
+      '#e5ded0',
+      '#78716c',
+      1.5
+    );
+
+    // Front-Left (y = dMax) & Front-Right (x = dMax) Concrete Loading-Dock Apron Walls
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dMin, dMax, zDockBot, cam),
+        projectPoint3D(dMax, dMax, zDockBot, cam),
+        projectPoint3D(dMax, dMax, 0, cam),
+        projectPoint3D(dMin, dMax, 0, cam),
+      ],
+      '#b8b0a0',
+      '#78716c',
+      1.2
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dMax, dMin, zDockBot, cam),
+        projectPoint3D(dMax, dMax, zDockBot, cam),
+        projectPoint3D(dMax, dMax, 0, cam),
+        projectPoint3D(dMax, dMin, 0, cam),
+      ],
+      '#9f9788',
+      '#78716c',
+      1.2
+    );
+
+    // Heavy rubber truck-dock bumpers mounted along front-left loading-bay lip (y = dMax)
+    for (const bx of [0.35, 2.5, 4.65]) {
+      if (bx > dMax - 0.55) continue;
+      fillQuad3D(
+        ctx,
+        [
+          projectPoint3D(bx - 0.28, dMax + 0.03, zDockBot + 0.05, cam),
+          projectPoint3D(bx + 0.28, dMax + 0.03, zDockBot + 0.05, cam),
+          projectPoint3D(bx + 0.28, dMax + 0.03, -0.04, cam),
+          projectPoint3D(bx - 0.28, dMax + 0.03, -0.04, cam),
+        ],
+        '#1e293b',
+        '#0f172a',
+        1
+      );
+    }
+
+    // Yellow/charcoal dock-edge safety caution curb along front loading lip (y = dMax)
+    const stripes = G + 2;
+    const spanX = (dMax - dMin - 0.24) / stripes;
+    for (let s = 0; s < stripes; s++) {
+      const sxA = dMin + 0.12 + s * spanX;
+      const sxB = sxA + spanX;
+      fillQuad3D(
+        ctx,
+        [
+          projectPoint3D(sxA, dMax - 0.14, 0.004, cam),
+          projectPoint3D(sxB, dMax - 0.14, 0.004, cam),
+          projectPoint3D(sxB, dMax, 0.004, cam),
+          projectPoint3D(sxA, dMax, 0.004, cam),
+        ],
+        s % 2 === 0 ? '#eab308' : '#334155',
+        null,
+        0
+      );
+    }
+
+    // Checkered Postal Sorting-Bay Work Floor Tiles (x = 0..G-1, y = 0..G-1)
+    ctx.strokeStyle = 'rgba(138, 125, 105, 0.36)';
+    ctx.lineWidth = 1.05;
+    for (let x = 0; x < G; x++) {
+      for (let y = 0; y < G; y++) {
+        const tile = [
+          projectPoint3D(x - 0.46, y - 0.46, 0.002, cam),
+          projectPoint3D(x + 0.46, y - 0.46, 0.002, cam),
+          projectPoint3D(x + 0.46, y + 0.46, 0.002, cam),
+          projectPoint3D(x - 0.46, y + 0.46, 0.002, cam),
+        ];
+        fillQuad3D(
+          ctx,
+          tile,
+          (x + y) % 2 === 0 ? 'rgba(255, 252, 244, 0.78)' : 'rgba(224, 214, 196, 0.62)',
+          'rgba(138, 125, 105, 0.34)',
+          1
+        );
+      }
+    }
+
+    // 2. Back-Left Painted Brick Postal Warehouse Wall (x = dMin) + Cork Dispatch Board + Mousehole!
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dMin, dMin, zDado, cam),
+        projectPoint3D(dMin, dMax, zDado, cam),
+        projectPoint3D(dMin, dMax, zWallTop, cam),
+        projectPoint3D(dMin, dMin, zWallTop, cam),
+      ],
+      '#efe5d4',
+      '#8c7e6a',
+      1.3
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dMin, dMin, 0, cam),
+        projectPoint3D(dMin, dMax, 0, cam),
+        projectPoint3D(dMin, dMax, zDado, cam),
+        projectPoint3D(dMin, dMin, zDado, cam),
+      ],
+      '#354b68',
+      '#1e293b',
+      1.2
+    );
+    // Crimson postal warehouse stripe above navy impact dado
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dMin + 0.005, dMin, zDado, cam),
+        projectPoint3D(dMin + 0.005, dMax, zDado, cam),
+        projectPoint3D(dMin + 0.005, dMax, zDado + 0.1, cam),
+        projectPoint3D(dMin + 0.005, dMin, zDado + 0.1, cam),
+      ],
+      '#c8372d',
+      null,
+      0
+    );
+
+    // Subtle horizontal painted-brick mortar lines on Back-Left Wall
+    ctx.strokeStyle = 'rgba(161, 142, 116, 0.26)';
+    ctx.lineWidth = 0.9;
+    for (let bz = zDado + 0.34; bz < zWallTop - 0.15; bz += 0.32) {
+      const b0 = projectPoint3D(dMin + 0.01, dMin + 0.08, bz, cam);
+      const b1 = projectPoint3D(dMin + 0.01, dMax - 0.08, bz, cam);
+      ctx.beginPath();
+      ctx.moveTo(b0.sx, b0.sy);
+      ctx.lineTo(b1.sx, b1.sy);
+      ctx.stroke();
+    }
+
+    // Little Arched Baseboard Mousehole on Back-Left Wall (home for the scurrying warehouse rats!)
+    const mhY = 1.65;
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dMin + 0.015, mhY - 0.16, 0, cam),
+        projectPoint3D(dMin + 0.015, mhY + 0.16, 0, cam),
+        projectPoint3D(dMin + 0.015, mhY + 0.13, 0.24, cam),
+        projectPoint3D(dMin + 0.015, mhY - 0.13, 0.24, cam),
+      ],
+      '#14110f',
+      '#78716c',
+      1
+    );
+
+    // Cork Dispatch & Shift Roster Board with pinned manifests on Back-Left Wall
+    const cbY0 = 2.45;
+    const cbY1 = Math.min(dMax - 0.55, 4.55);
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dMin + 0.03, cbY0, 1.05, cam),
+        projectPoint3D(dMin + 0.03, cbY1, 1.05, cam),
+        projectPoint3D(dMin + 0.03, cbY1, 2.26, cam),
+        projectPoint3D(dMin + 0.03, cbY0, 2.26, cam),
+      ],
+      '#c7955d',
+      '#6e451f',
+      1.6
+    );
+    for (const [py0, py1, pz0, pz1, col] of [
+      [cbY0 + 0.16, cbY0 + 0.85, 1.38, 2.08, '#fffdf8'],
+      [cbY0 + 1.02, cbY0 + 1.78, 1.24, 1.98, '#fef9c3'],
+    ]) {
+      if (py1 > cbY1 - 0.1) continue;
+      fillQuad3D(
+        ctx,
+        [
+          projectPoint3D(dMin + 0.04, py0, pz0, cam),
+          projectPoint3D(dMin + 0.04, py1, pz0, cam),
+          projectPoint3D(dMin + 0.04, py1, pz1, cam),
+          projectPoint3D(dMin + 0.04, py0, pz1, cam),
+        ],
+        col,
+        'rgba(100, 116, 139, 0.45)',
+        0.8
+      );
+    }
+
+    // 3. Back-Right Loading-Bay Clerestory Wall (y = dMin) + Multi-Pane Factory Window + Gooseneck Lamp
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dMin, dMin, zDado, cam),
+        projectPoint3D(dMax, dMin, zDado, cam),
+        projectPoint3D(dMax, dMin, zWallTop, cam),
+        projectPoint3D(dMin, dMin, zWallTop, cam),
+      ],
+      '#f6efe0',
+      '#8c7e6a',
+      1.3
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dMin, dMin, 0, cam),
+        projectPoint3D(dMax, dMin, 0, cam),
+        projectPoint3D(dMax, dMin, zDado, cam),
+        projectPoint3D(dMin, dMin, zDado, cam),
+      ],
+      '#3e5675',
+      '#1e293b',
+      1.2
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dMin, dMin + 0.005, zDado, cam),
+        projectPoint3D(dMax, dMin + 0.005, zDado, cam),
+        projectPoint3D(dMax, dMin + 0.005, zDado + 0.1, cam),
+        projectPoint3D(dMin, dMin + 0.005, zDado + 0.1, cam),
+      ],
+      '#c8372d',
+      null,
+      0
+    );
+
+    // Wide Multi-Pane Clerestory Warehouse Window on Back-Right Wall
+    const fwX0 = dMin + 0.65;
+    const fwX1 = dMax - 0.65;
+    const fwZ0 = 1.62;
+    const fwZ1 = 2.54;
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(fwX0, dMin + 0.03, fwZ0, cam),
+        projectPoint3D(fwX1, dMin + 0.03, fwZ0, cam),
+        projectPoint3D(fwX1, dMin + 0.03, fwZ1, cam),
+        projectPoint3D(fwX0, dMin + 0.03, fwZ1, cam),
+      ],
+      '#cde5fb',
+      '#475569',
+      1.8
+    );
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(fwX0 + 0.25, dMin + 0.035, fwZ1 - 0.08, cam),
+        projectPoint3D(fwX0 + 0.95, dMin + 0.035, fwZ1 - 0.08, cam),
+        projectPoint3D(fwX0 + 1.85, dMin + 0.035, fwZ0 + 0.08, cam),
+        projectPoint3D(fwX0 + 1.15, dMin + 0.035, fwZ0 + 0.08, cam),
+      ],
+      'rgba(255, 255, 255, 0.5)',
+      null,
+      0
+    );
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1.3;
+    for (let p = 1; p <= 3; p++) {
+      const mx = fwX0 + ((fwX1 - fwX0) * p) / 4;
+      const m0 = projectPoint3D(mx, dMin + 0.04, fwZ0, cam);
+      const m1 = projectPoint3D(mx, dMin + 0.04, fwZ1, cam);
+      ctx.beginPath();
+      ctx.moveTo(m0.sx, m0.sy);
+      ctx.lineTo(m1.sx, m1.sy);
+      ctx.stroke();
+    }
+    const mh0 = projectPoint3D(fwX0, dMin + 0.04, (fwZ0 + fwZ1) * 0.5, cam);
+    const mh1 = projectPoint3D(fwX1, dMin + 0.04, (fwZ0 + fwZ1) * 0.5, cam);
+    ctx.beginPath();
+    ctx.moveTo(mh0.sx, mh0.sy);
+    ctx.lineTo(mh1.sx, mh1.sy);
+    ctx.stroke();
+
+    // Steel corner I-beam column uniting the two warehouse walls
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(dMin, dMin + 0.14, 0, cam),
+        projectPoint3D(dMin + 0.14, dMin + 0.14, 0, cam),
+        projectPoint3D(dMin + 0.14, dMin + 0.14, zWallTop, cam),
+        projectPoint3D(dMin, dMin + 0.14, zWallTop, cam),
+      ],
+      '#64748b',
+      '#334155',
+      1
+    );
   }
 
   function drawStorageUnitEnvironment(ctx, cam, G) {
@@ -4705,7 +6940,7 @@
       1
     );
 
-    // 2. Back-Left Mailroom Wall (x = rMin) + Oak Wainscot + Pigeonhole Mail Cubbies
+    // 2. Back-Left Sunlit Mailroom Wall (x = rMin) + Mullioned Window + Sunbeam Patch
     fillQuad3D(
       ctx,
       [
@@ -4714,7 +6949,7 @@
         projectPoint3D(rMin, rMax, zWallTop, cam),
         projectPoint3D(rMin, rMin, zWallTop, cam),
       ],
-      '#f4ecdc',
+      '#fcf7ec',
       '#9e8e76',
       1.3
     );
@@ -4726,11 +6961,11 @@
         projectPoint3D(rMin, rMax, zDado, cam),
         projectPoint3D(rMin, rMin, zDado, cam),
       ],
-      '#c79c69',
+      '#d3a976',
       '#7c5227',
       1.2
     );
-    // Chair-rail molding
+    // Chair-rail molding on Back-Left Wall
     fillQuad3D(
       ctx,
       [
@@ -4744,67 +6979,81 @@
       0
     );
 
-    // Pigeonhole Mail-Sorting Cubby Rack on Back-Left Wall
-    const cy0 = rMin + 0.48;
-    const cy1 = rMax - 0.58;
-    const cz0 = 0.88;
-    const cz1 = 2.34;
-    const wxRack = rMin + 0.03;
+    // Sunlit Post-Office Window on Back-Left Wall (x = rMin)
+    const winY0 = rMin + 0.55;
+    const winY1 = Math.min(rMax - 0.65, rMin + 2.65);
+    const winZ0 = 0.92;
+    const winZ1 = 2.44;
+    const wxWin = rMin + 0.03;
     fillQuad3D(
       ctx,
       [
-        projectPoint3D(wxRack, cy0, cz0, cam),
-        projectPoint3D(wxRack, cy1, cz0, cam),
-        projectPoint3D(wxRack, cy1, cz1, cam),
-        projectPoint3D(wxRack, cy0, cz1, cam),
+        projectPoint3D(wxWin, winY0, winZ0, cam),
+        projectPoint3D(wxWin, winY1, winZ0, cam),
+        projectPoint3D(wxWin, winY1, winZ1, cam),
+        projectPoint3D(wxWin, winY0, winZ1, cam),
       ],
+      '#cce5fb',
       '#7c4f28',
-      '#4a2c11',
-      1.3
+      2.2
     );
-    const cols = 3;
-    const rows = 2;
-    const cellY = (cy1 - cy0 - 0.16) / cols;
-    const cellZ = (cz1 - cz0 - 0.14) / rows;
-    for (let c = 0; c < cols; c++) {
-      for (let r = 0; r < rows; r++) {
-        const yA = cy0 + 0.08 + c * cellY + 0.03;
-        const yB = yA + cellY - 0.06;
-        const zA = cz0 + 0.07 + r * cellZ + 0.03;
-        const zB = zA + cellZ - 0.06;
-        fillQuad3D(
-          ctx,
-          [
-            projectPoint3D(wxRack + 0.01, yA, zA, cam),
-            projectPoint3D(wxRack + 0.01, yB, zA, cam),
-            projectPoint3D(wxRack + 0.01, yB, zB, cam),
-            projectPoint3D(wxRack + 0.01, yA, zB, cam),
-          ],
-          '#432812',
-          null,
-          0
-        );
-        // Little white / airmail letter stack tucked inside cubby
-        if ((c + r) % 2 === 0 || c === 1) {
-          const mailColor = c === 1 && r === 1 ? '#dbeafe' : '#fffdf8';
-          const stripeColor = (c + r) % 2 === 0 ? '#c8372d' : '#1d4f91';
-          fillQuad3D(
-            ctx,
-            [
-              projectPoint3D(wxRack + 0.02, yA + 0.07, zA + 0.02, cam),
-              projectPoint3D(wxRack + 0.02, yB - 0.1, zA + 0.02, cam),
-              projectPoint3D(wxRack + 0.02, yB - 0.1, zA + (zB - zA) * 0.46, cam),
-              projectPoint3D(wxRack + 0.02, yA + 0.07, zA + (zB - zA) * 0.46, cam),
-            ],
-            mailColor,
-            stripeColor,
-            0.9
-          );
-        }
-      }
-    }
+    // Diagonal warm sun-glint across left-wall window glass
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(wxWin + 0.005, winY0 + 0.14, winZ1 - 0.1, cam),
+        projectPoint3D(wxWin + 0.005, winY0 + 0.66, winZ1 - 0.1, cam),
+        projectPoint3D(wxWin + 0.005, winY1 - 0.16, winZ0 + 0.1, cam),
+        projectPoint3D(wxWin + 0.005, winY1 - 0.68, winZ0 + 0.1, cam),
+      ],
+      'rgba(255, 255, 255, 0.54)',
+      null,
+      0
+    );
+    // Window cross-mullions + oak sill ledge
+    const winMidY = (winY0 + winY1) * 0.5;
+    const winMidZ = (winZ0 + winZ1) * 0.5;
+    const mV0 = projectPoint3D(wxWin + 0.01, winMidY, winZ0, cam);
+    const mV1 = projectPoint3D(wxWin + 0.01, winMidY, winZ1, cam);
+    const mH0 = projectPoint3D(wxWin + 0.01, winY0, winMidZ, cam);
+    const mH1 = projectPoint3D(wxWin + 0.01, winY1, winMidZ, cam);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(mV0.sx, mV0.sy);
+    ctx.lineTo(mV1.sx, mV1.sy);
+    ctx.moveTo(mH0.sx, mH0.sy);
+    ctx.lineTo(mH1.sx, mH1.sy);
+    ctx.stroke();
 
-    // 3. Back-Right Sunlit Mailroom Wall (y = rMin) + Mullioned Window + Wall Clock
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin + 0.01, winY0 - 0.06, winZ0 - 0.04, cam),
+        projectPoint3D(rMin + 0.11, winY0 - 0.06, winZ0 - 0.04, cam),
+        projectPoint3D(rMin + 0.11, winY1 + 0.06, winZ0 - 0.04, cam),
+        projectPoint3D(rMin + 0.01, winY1 + 0.06, winZ0 - 0.04, cam),
+      ],
+      '#8c5d30',
+      '#5c3a1a',
+      0.9
+    );
+
+    // Subtle warm sunlight patch cast onto linoleum floor from the left-wall window
+    fillQuad3D(
+      ctx,
+      [
+        projectPoint3D(rMin + 0.22, winY0 + 0.1, zFloor + 0.005, cam),
+        projectPoint3D(rMin + 1.55, winY0 + 0.32, zFloor + 0.005, cam),
+        projectPoint3D(rMin + 1.55, Math.min(rMax - 0.15, winY1 + 0.28), zFloor + 0.005, cam),
+        projectPoint3D(rMin + 0.22, winY1 + 0.06, zFloor + 0.005, cam),
+      ],
+      'rgba(255, 249, 219, 0.32)',
+      null,
+      0
+    );
+
+    // 3. Back-Right Mailroom Wall (y = rMin) + Oak Wainscot + Pigeonhole Cubbies + Wall Clock
     fillQuad3D(
       ctx,
       [
@@ -4813,7 +7062,7 @@
         projectPoint3D(rMax, rMin, zWallTop, cam),
         projectPoint3D(rMin, rMin, zWallTop, cam),
       ],
-      '#fcf7ec',
+      '#f4ecdc',
       '#9e8e76',
       1.3
     );
@@ -4825,7 +7074,7 @@
         projectPoint3D(rMax, rMin, zDado, cam),
         projectPoint3D(rMin, rMin, zDado, cam),
       ],
-      '#d3a976',
+      '#c79c69',
       '#7c5227',
       1.2
     );
@@ -4842,55 +7091,68 @@
       0
     );
 
-    // Sunlit Post-Office Window
-    const winX0 = rMin + 0.55;
-    const winX1 = Math.min(rMax - 1.45, rMin + 2.45);
-    const winZ0 = 0.92;
-    const winZ1 = 2.44;
-    const wyWin = rMin + 0.03;
+    // Pigeonhole Mail-Sorting Cubby Rack on Back-Right Wall (y = rMin)
+    const cx0 = rMin + 0.45;
+    const cx1 = Math.max(rMin + 2.3, rMax - 1.45);
+    const cz0 = 0.88;
+    const cz1 = 2.34;
+    const wyRack = rMin + 0.03;
     fillQuad3D(
       ctx,
       [
-        projectPoint3D(winX0, wyWin, winZ0, cam),
-        projectPoint3D(winX1, wyWin, winZ0, cam),
-        projectPoint3D(winX1, wyWin, winZ1, cam),
-        projectPoint3D(winX0, wyWin, winZ1, cam),
+        projectPoint3D(cx0, wyRack, cz0, cam),
+        projectPoint3D(cx1, wyRack, cz0, cam),
+        projectPoint3D(cx1, wyRack, cz1, cam),
+        projectPoint3D(cx0, wyRack, cz1, cam),
       ],
-      '#cce5fb',
       '#7c4f28',
-      2.2
+      '#4a2c11',
+      1.3
     );
-    // Diagonal warm sun-glint across window glass
-    fillQuad3D(
-      ctx,
-      [
-        projectPoint3D(winX0 + 0.12, wyWin + 0.005, winZ1 - 0.1, cam),
-        projectPoint3D(winX0 + 0.62, wyWin + 0.005, winZ1 - 0.1, cam),
-        projectPoint3D(winX1 - 0.15, wyWin + 0.005, winZ0 + 0.1, cam),
-        projectPoint3D(winX1 - 0.65, wyWin + 0.005, winZ0 + 0.1, cam),
-      ],
-      'rgba(255, 255, 255, 0.52)',
-      null,
-      0
-    );
-    // Window cross-mullions
-    const winMidX = (winX0 + winX1) * 0.5;
-    const winMidZ = (winZ0 + winZ1) * 0.5;
-    const mV0 = projectPoint3D(winMidX, wyWin + 0.01, winZ0, cam);
-    const mV1 = projectPoint3D(winMidX, wyWin + 0.01, winZ1, cam);
-    const mH0 = projectPoint3D(winX0, wyWin + 0.01, winMidZ, cam);
-    const mH1 = projectPoint3D(winX1, wyWin + 0.01, winMidZ, cam);
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.moveTo(mV0.sx, mV0.sy);
-    ctx.lineTo(mV1.sx, mV1.sy);
-    ctx.moveTo(mH0.sx, mH0.sy);
-    ctx.lineTo(mH1.sx, mH1.sy);
-    ctx.stroke();
+    const cols = 3;
+    const rows = 2;
+    const cellX = (cx1 - cx0 - 0.16) / cols;
+    const cellZ = (cz1 - cz0 - 0.14) / rows;
+    for (let c = 0; c < cols; c++) {
+      for (let r = 0; r < rows; r++) {
+        const xA = cx0 + 0.08 + c * cellX + 0.03;
+        const xB = xA + cellX - 0.06;
+        const zA = cz0 + 0.07 + r * cellZ + 0.03;
+        const zB = zA + cellZ - 0.06;
+        fillQuad3D(
+          ctx,
+          [
+            projectPoint3D(xA, wyRack + 0.01, zA, cam),
+            projectPoint3D(xB, wyRack + 0.01, zA, cam),
+            projectPoint3D(xB, wyRack + 0.01, zB, cam),
+            projectPoint3D(xA, wyRack + 0.01, zB, cam),
+          ],
+          '#432812',
+          null,
+          0
+        );
+        // Little white / airmail letter stack tucked inside cubby
+        if ((c + r) % 2 === 0 || c === 1) {
+          const mailColor = c === 1 && r === 1 ? '#dbeafe' : '#fffdf8';
+          const stripeColor = (c + r) % 2 === 0 ? '#c8372d' : '#1d4f91';
+          fillQuad3D(
+            ctx,
+            [
+              projectPoint3D(xA + 0.07, wyRack + 0.02, zA + 0.02, cam),
+              projectPoint3D(xB - 0.1, wyRack + 0.02, zA + 0.02, cam),
+              projectPoint3D(xB - 0.1, wyRack + 0.02, zA + (zB - zA) * 0.46, cam),
+              projectPoint3D(xA + 0.07, wyRack + 0.02, zA + (zB - zA) * 0.46, cam),
+            ],
+            mailColor,
+            stripeColor,
+            0.9
+          );
+        }
+      }
+    }
 
-    // Round Post-Office Wall Clock to the right of the window
-    const clkCenter = projectPoint3D(rMax - 0.75, wyWin + 0.02, 1.82, cam);
+    // Round Post-Office Wall Clock to the right of the cubbies on Back-Right Wall
+    const clkCenter = projectPoint3D(rMax - 0.72, wyRack + 0.02, 1.82, cam);
     const clkR = Math.max(6, cam.scale * 0.34);
     ctx.beginPath();
     ctx.ellipse(clkCenter.sx, clkCenter.sy, clkR * 0.85, clkR, -0.2, 0, Math.PI * 2);
@@ -4998,8 +7260,492 @@
     );
   }
 
-  // 3D Postal Parcel Box with Packing Tape Strip, Shipping Address Label & Postmark Count Seal
-  function draw3DCube(ctx, wx, wy, wz, cam, palette, highlightBadge, localYaw) {
+  // 2D Monotone-Chain Convex Hull with guaranteed positive screen winding so batched subpaths union cleanly
+  function convexHull2D(pts) {
+    if (!pts || pts.length < 3) return [];
+    const sorted = pts
+      .slice()
+      .sort((a, b) => (Math.abs(a.sx - b.sx) > 1e-4 ? a.sx - b.sx : a.sy - b.sy));
+    const uniq = [sorted[0]];
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = uniq[uniq.length - 1];
+      if (Math.hypot(sorted[i].sx - prev.sx, sorted[i].sy - prev.sy) > 0.12) {
+        uniq.push(sorted[i]);
+      }
+    }
+    if (uniq.length < 3) return [];
+
+    function cross(o, a, b) {
+      return (a.sx - o.sx) * (b.sy - o.sy) - (a.sy - o.sy) * (b.sx - o.sx);
+    }
+
+    const lower = [];
+    for (let i = 0; i < uniq.length; i++) {
+      const p = uniq[i];
+      while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+        lower.pop();
+      }
+      lower.push(p);
+    }
+
+    const upper = [];
+    for (let i = uniq.length - 1; i >= 0; i--) {
+      const p = uniq[i];
+      while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+        upper.pop();
+      }
+      upper.push(p);
+    }
+
+    lower.pop();
+    upper.pop();
+    return lower.concat(upper);
+  }
+
+  function traceHullSubpath(ctx, hull) {
+    if (!hull || hull.length < 3) return false;
+    ctx.moveTo(hull[0].sx, hull[0].sy);
+    for (let i = 1; i < hull.length; i++) {
+      ctx.lineTo(hull[i].sx, hull[i].sy);
+    }
+    ctx.closePath();
+    return true;
+  }
+
+  // Camera-space key light matches draw3DCube face shading (bright top + bright screen-left, dark screen-right)
+  function getShadowSunSlopeWorld(cam) {
+    const dRx = 0.35;
+    const dRy = 0.17;
+    return {
+      slopeWX: dRx * cam.cosYaw + dRy * cam.sinYaw,
+      slopeWY: -dRx * cam.sinYaw + dRy * cam.cosYaw,
+    };
+  }
+
+  function getLevelFloorPlanes(levelId) {
+    if (levelId === 'ship') {
+      const sh = state.ship;
+      const cosH = Math.cos(sh.heading);
+      const sinH = Math.sin(sh.heading);
+      const shipX = sh.s * Math.cos(sh.chanAng);
+      const shipY = sh.s * Math.sin(sh.chanAng);
+      const restZFn = function shipRestZ(wx, wy) {
+        const dxS = wx - shipX;
+        const dyS = wy - shipY;
+        const du = dxS * cosH + dyS * sinH;
+        const dv = -dxS * sinH + dyS * cosH;
+        return sh.heaveZ + dv * sh.roll3D + du * sh.pitch3D;
+      };
+      const drawZFn = function shipDrawZ(wx, wy) {
+        return restZFn(wx, wy) + 0.006;
+      };
+      return { restZFn, drawZFn };
+    }
+    if (levelId === 'sway') {
+      const pZ = state.sway ? state.sway.platformZ : 0;
+      return { restZFn: () => pZ, drawZFn: () => pZ - 0.034 };
+    }
+    if (levelId === 'rotate') {
+      return { restZFn: () => 0, drawZFn: () => -0.036 };
+    }
+    if (levelId === 'conveyor') {
+      return { restZFn: () => 0, drawZFn: () => 0.014 };
+    }
+    if (levelId === 'carriers') {
+      return { restZFn: () => 0, drawZFn: () => 0.003 };
+    }
+    return { restZFn: () => 0, drawZFn: () => 0.006 };
+  }
+
+  function applyFloorShadowClip(ctx, cam, levelId) {
+    const G = state.gridSize;
+    ctx.beginPath();
+
+    if (levelId === 'rotate') {
+      const radius = G * 0.745;
+      const steps = 36;
+      for (let i = 0; i <= steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
+        const pt = projectPoint3D(
+          cam.cx + Math.cos(a) * radius,
+          cam.cy + Math.sin(a) * radius,
+          -0.036,
+          cam
+        );
+        if (i === 0) ctx.moveTo(pt.sx, pt.sy);
+        else ctx.lineTo(pt.sx, pt.sy);
+      }
+      ctx.closePath();
+      ctx.clip();
+      return;
+    }
+
+    if (levelId === 'ship') {
+      const cy = (G - 1) * 0.5;
+      const hullPoly = [
+        { x: -0.92, y: -0.77 },
+        { x: G - 0.07, y: -0.77 },
+        { x: G + 1.32, y: cy },
+        { x: G - 0.07, y: G - 0.23 },
+        { x: -0.92, y: G - 0.23 },
+      ];
+      for (let i = 0; i < hullPoly.length; i++) {
+        const wPt = shipLocalToWorld(hullPoly[i].x, hullPoly[i].y, 0.006, false);
+        const sPt = projectPoint3D(wPt.wx, wPt.wy, wPt.wz, cam);
+        if (i === 0) ctx.moveTo(sPt.sx, sPt.sy);
+        else ctx.lineTo(sPt.sx, sPt.sy);
+      }
+      ctx.closePath();
+      ctx.clip();
+      return;
+    }
+
+    let x0 = -0.6;
+    let x1 = G - 0.4;
+    let y0 = -0.6;
+    let y1 = G - 0.4;
+    let zClip = 0.006;
+
+    if (levelId === 'still') {
+      x0 = -0.59;
+      x1 = G - 0.41;
+      y0 = -0.59;
+      y1 = G - 0.41;
+      zClip = 0.005;
+    } else if (levelId === 'slide') {
+      x0 = -0.86;
+      x1 = G - 0.14;
+      y0 = -0.86;
+      y1 = G - 0.14;
+      zClip = 0.006;
+    } else if (levelId === 'truck') {
+      x0 = -0.8;
+      x1 = G - 0.2;
+      y0 = -0.78;
+      y1 = G - 0.22;
+      zClip = 0.006;
+    } else if (levelId === 'carriers') {
+      x0 = -0.9;
+      x1 = G - 0.1;
+      y0 = -0.9;
+      y1 = G - 0.1;
+      zClip = 0.003;
+    } else if (levelId === 'conveyor') {
+      x0 = CONVEYOR_ENTRY_X + 0.05;
+      x1 = CONVEYOR_EXIT_X - 0.02;
+      y0 = CONVEYOR_CENTER_Y - 1.41;
+      y1 = CONVEYOR_CENTER_Y + 1.41;
+      zClip = 0.014;
+    } else if (levelId === 'sway') {
+      x0 = -0.63;
+      x1 = G - 0.37;
+      y0 = -0.63;
+      y1 = G - 0.37;
+      zClip = (state.sway ? state.sway.platformZ : 0) - 0.034;
+    }
+
+    const corners = [
+      projectPoint3D(x0, y0, zClip, cam),
+      projectPoint3D(x1, y0, zClip, cam),
+      projectPoint3D(x1, y1, zClip, cam),
+      projectPoint3D(x0, y1, zClip, cam),
+    ];
+    corners.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
+    ctx.closePath();
+    ctx.clip();
+  }
+
+  function projectCubeShadowHullOnPlane(
+    item,
+    restZFn,
+    drawZFn,
+    slopeWX,
+    slopeWY,
+    cam,
+    footprintOnly,
+    scaleFootprint,
+    expandBase
+  ) {
+    const yawOffset = item.localYaw || 0;
+    const cY = Math.cos(yawOffset);
+    const sY = Math.sin(yawOffset);
+    const hs = 0.5 * (scaleFootprint || 1) + (expandBase || 0);
+    const zRestCenter =
+      typeof restZFn === 'function' ? restZFn(item.wx, item.wy) : restZFn;
+
+    // Cube completely below target shadow plane casts no shadow onto it
+    if (item.wz + 1 <= zRestCenter + 0.015) return [];
+
+    const localCorners = [
+      [-hs, -hs],
+      [hs, -hs],
+      [hs, hs],
+      [-hs, hs],
+    ];
+    const projectedPts = [];
+
+    for (let i = 0; i < 4; i++) {
+      const lx = localCorners[i][0];
+      const ly = localCorners[i][1];
+      const wxC = item.wx + lx * cY - ly * sY;
+      const wyC = item.wy + lx * sY + ly * cY;
+      const zRest0 = typeof restZFn === 'function' ? restZFn(wxC, wyC) : restZFn;
+
+      if (footprintOnly) {
+        const zDraw0 = typeof drawZFn === 'function' ? drawZFn(wxC, wyC) : drawZFn;
+        projectedPts.push(projectPoint3D(wxC, wyC, zDraw0, cam));
+      } else {
+        const hBot = Math.max(0, item.wz - zRest0);
+        const bx = wxC + hBot * slopeWX;
+        const by = wyC + hBot * slopeWY;
+        const bz = typeof drawZFn === 'function' ? drawZFn(bx, by) : drawZFn;
+        projectedPts.push(projectPoint3D(bx, by, bz, cam));
+
+        const hTop = Math.max(0, item.wz + 1 - zRest0);
+        const tx = wxC + hTop * slopeWX;
+        const ty = wyC + hTop * slopeWY;
+        const tz = typeof drawZFn === 'function' ? drawZFn(tx, ty) : drawZFn;
+        projectedPts.push(projectPoint3D(tx, ty, tz, cam));
+      }
+    }
+
+    return convexHull2D(projectedPts);
+  }
+
+  function analyzeCubeSupports(cubeItems, restZFn) {
+    for (let i = 0; i < cubeItems.length; i++) {
+      const it = cubeItems[i];
+      const fZ = restZFn(it.wx, it.wy);
+      it._floorZ = fZ;
+      it._relZ = it.wz - fZ;
+      it._floorGap = Math.max(0, it._relZ);
+
+      let supportZ = fZ;
+      let supportItem = null;
+      for (let j = 0; j < cubeItems.length; j++) {
+        if (i === j) continue;
+        const other = cubeItems[j];
+        const topOther = other.wz + 1;
+        if (topOther > it.wz + 0.14) continue;
+        if (Math.hypot(other.wx - it.wx, other.wy - it.wy) < 0.72) {
+          if (topOther > supportZ) {
+            supportZ = topOther;
+            supportItem = other;
+          }
+        }
+      }
+      it._supportZ = supportZ;
+      it._supportItem = supportItem;
+      it._gapBelow = Math.max(0, it.wz - supportZ);
+    }
+  }
+
+  function drawBoxFloorShadows(ctx, cubeItems, cam, levelId) {
+    if (!cubeItems.length) return;
+    const { restZFn, drawZFn } = getLevelFloorPlanes(levelId);
+    analyzeCubeSupports(cubeItems, restZFn);
+    const { slopeWX, slopeWY } = getShadowSunSlopeWorld(cam);
+
+    const isDarkBelt = levelId === 'conveyor';
+    const castColor = isDarkBelt ? 'rgba(2, 6, 14, 0.36)' : 'rgba(20, 34, 54, 0.155)';
+    const baseAoAlpha = isDarkBelt ? 0.28 : 0.135;
+    const baseAoRgb = isDarkBelt ? '0, 0, 0' : '18, 28, 45';
+
+    ctx.save();
+    applyFloorShadowClip(ctx, cam, levelId);
+
+    // Pass 1: Unified constant-opacity directional cast shadow silhouette across the floor
+    ctx.beginPath();
+    let hasCast = false;
+    for (let i = 0; i < cubeItems.length; i++) {
+      const hull = projectCubeShadowHullOnPlane(
+        cubeItems[i],
+        restZFn,
+        drawZFn,
+        slopeWX,
+        slopeWY,
+        cam,
+        false,
+        1,
+        0
+      );
+      if (traceHullSubpath(ctx, hull)) hasCast = true;
+    }
+    if (hasCast) {
+      ctx.fillStyle = castColor;
+      ctx.fill();
+    }
+
+    // Pass 2: Tight floor contact ambient-occlusion rim anchoring base boxes to their exact cell
+    ctx.beginPath();
+    let hasGroundedAO = false;
+    const liftingAO = [];
+    for (let i = 0; i < cubeItems.length; i++) {
+      const it = cubeItems[i];
+      if (it._floorGap <= 0.03) {
+        const aoHull = projectCubeShadowHullOnPlane(
+          it,
+          restZFn,
+          drawZFn,
+          0,
+          0,
+          cam,
+          true,
+          1,
+          0.048
+        );
+        if (traceHullSubpath(ctx, aoHull)) hasGroundedAO = true;
+      } else if (it._floorGap < 0.28 && !it._supportItem) {
+        liftingAO.push(it);
+      }
+    }
+    if (hasGroundedAO) {
+      ctx.fillStyle = `rgba(${baseAoRgb}, ${baseAoAlpha})`;
+      ctx.fill();
+    }
+    for (let i = 0; i < liftingAO.length; i++) {
+      const it = liftingAO[i];
+      const fade = Math.max(0, 1 - it._floorGap / 0.28);
+      const aoHull = projectCubeShadowHullOnPlane(
+        it,
+        restZFn,
+        drawZFn,
+        0,
+        0,
+        cam,
+        true,
+        1,
+        0.048 * fade
+      );
+      ctx.beginPath();
+      if (traceHullSubpath(ctx, aoHull)) {
+        ctx.fillStyle = `rgba(${baseAoRgb}, ${(baseAoAlpha * fade).toFixed(3)})`;
+        ctx.fill();
+      }
+    }
+
+    // Pass 3: Soft vertical nadir plumb-marker directly underneath airborne / carried / falling boxes
+    for (let i = 0; i < cubeItems.length; i++) {
+      const it = cubeItems[i];
+      if (it._supportItem || it._floorGap <= 0.14) continue;
+      const ramp = Math.min(1, (it._floorGap - 0.14) / 0.26);
+      const scale = Math.max(0.64, 0.92 - it._floorGap * 0.07);
+      const plumbAlpha =
+        ((isDarkBelt ? 0.22 : 0.125) * ramp) / (1 + it._floorGap * 0.35);
+      if (plumbAlpha < 0.015) continue;
+      const plumbHull = projectCubeShadowHullOnPlane(
+        it,
+        restZFn,
+        drawZFn,
+        0,
+        0,
+        cam,
+        true,
+        scale,
+        0
+      );
+      ctx.beginPath();
+      if (traceHullSubpath(ctx, plumbHull)) {
+        ctx.fillStyle = `rgba(${baseAoRgb}, ${plumbAlpha.toFixed(3)})`;
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function precomputeCubeInterShadows(cubeItems, cam) {
+    if (!cubeItems.length) return;
+    const { slopeWX, slopeWY } = getShadowSunSlopeWorld(cam);
+
+    for (let i = 0; i < cubeItems.length; i++) {
+      const A = cubeItems[i];
+      const topZ = A.wz + 1;
+      let hasBoxAbove = false;
+      let completelyCovered = false;
+
+      for (let j = 0; j < cubeItems.length; j++) {
+        if (i === j) continue;
+        const B = cubeItems[j];
+        const distXY = Math.hypot(B.wx - A.wx, B.wy - A.wy);
+        if (distXY < 0.38 && Math.abs(B.wz - topZ) < 0.11) {
+          hasBoxAbove = true;
+          if (
+            distXY < 0.04 &&
+            Math.abs(B.wz - topZ) < 0.04 &&
+            Math.abs((B.localYaw || 0) - (A.localYaw || 0)) < 0.05
+          ) {
+            completelyCovered = true;
+            break;
+          }
+        }
+      }
+
+      const topShadowHulls = [];
+      const topPlumbHulls = [];
+
+      if (!completelyCovered) {
+        for (let j = 0; j < cubeItems.length; j++) {
+          if (i === j) continue;
+          const B = cubeItems[j];
+          // Compare floor-relative top height so tilted ship decks never cause equal-height neighbors to self-shadow
+          if (B._relZ + 1 <= A._relZ + 1.12) continue;
+          if (B.wz + 1 <= topZ + 0.08) continue;
+          const distXY = Math.hypot(B.wx - A.wx, B.wy - A.wy);
+          if (distXY > 2.8) continue;
+
+          const castHull = projectCubeShadowHullOnPlane(
+            B,
+            topZ,
+            topZ,
+            slopeWX,
+            slopeWY,
+            cam,
+            false,
+            1,
+            0
+          );
+          if (castHull.length >= 3) {
+            topShadowHulls.push(castHull);
+          }
+
+          // If an elevated/carried box hovers directly above this stack top, add a soft plumb marker too
+          const gapOverTop = B.wz - topZ;
+          if (B._supportItem === A && gapOverTop > 0.14 && distXY < 0.72) {
+            const ramp = Math.min(1, (gapOverTop - 0.14) / 0.26);
+            const pScale = Math.max(0.66, 0.9 - gapOverTop * 0.07);
+            const pAlpha = (0.12 * ramp) / (1 + gapOverTop * 0.35);
+            if (pAlpha >= 0.015) {
+              const pHull = projectCubeShadowHullOnPlane(
+                B,
+                topZ,
+                topZ,
+                0,
+                0,
+                cam,
+                true,
+                pScale,
+                0
+              );
+              if (pHull.length >= 3) {
+                topPlumbHulls.push({ hull: pHull, alpha: pAlpha });
+              }
+            }
+          }
+        }
+      }
+
+      A.shadowInfo = {
+        restingWeight: Math.max(0, 1 - (A._gapBelow || 0) / 0.22),
+        hasBoxAbove,
+        topShadowHulls,
+        topPlumbHulls,
+      };
+    }
+  }
+
+  // 3D Postal Parcel Box with Packing Tape Strip, Shipping Address Label & Isometric Shadows
+  function draw3DCube(ctx, wx, wy, wz, cam, palette, highlightBadge, localYaw, shadowInfo) {
     const yawOffset = localYaw || 0;
     const z0 = wz;
     const z1 = wz + 1;
@@ -5033,6 +7779,9 @@
       { id: 'ny', vis: -effCos, ncx: effSin, pts: [t0, t1, b1, b0] },
     ];
 
+    const restW = shadowInfo ? shadowInfo.restingWeight : 0;
+    const hasAbove = shadowInfo ? shadowInfo.hasBoxAbove : false;
+
     for (const face of sideFaces) {
       if (face.vis <= 0.001) continue;
       const shadeT = (face.ncx + 0.85) / 1.7;
@@ -5044,6 +7793,46 @@
       ctx.closePath();
       ctx.fillStyle = lerpColor(palette.left, palette.right, shadeT);
       ctx.fill();
+
+      // Ground / lower-box contact ambient-occlusion rim along bottom of side face
+      if (restW > 0.04) {
+        const p0 = face.pts[0];
+        const p1 = face.pts[1];
+        const p2 = face.pts[2];
+        const p3 = face.pts[3];
+        ctx.beginPath();
+        ctx.moveTo(p0.sx * 0.11 + p3.sx * 0.89, p0.sy * 0.11 + p3.sy * 0.89);
+        ctx.lineTo(p1.sx * 0.11 + p2.sx * 0.89, p1.sy * 0.11 + p2.sy * 0.89);
+        ctx.lineTo(p2.sx, p2.sy);
+        ctx.lineTo(p3.sx, p3.sy);
+        ctx.closePath();
+        ctx.fillStyle = `rgba(24, 15, 6, ${(0.105 * restW).toFixed(3)})`;
+        ctx.fill();
+      }
+
+      // Crisp overhang shadow crease when another parcel is stacked directly above this box
+      if (hasAbove) {
+        const p0 = face.pts[0];
+        const p1 = face.pts[1];
+        const p2 = face.pts[2];
+        const p3 = face.pts[3];
+        ctx.beginPath();
+        ctx.moveTo(p0.sx, p0.sy);
+        ctx.lineTo(p1.sx, p1.sy);
+        ctx.lineTo(p1.sx * 0.86 + p2.sx * 0.14, p1.sy * 0.86 + p2.sy * 0.14);
+        ctx.lineTo(p0.sx * 0.86 + p3.sx * 0.14, p0.sy * 0.86 + p3.sy * 0.14);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(22, 13, 5, 0.175)';
+        ctx.fill();
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(face.pts[0].sx, face.pts[0].sy);
+      ctx.lineTo(face.pts[1].sx, face.pts[1].sy);
+      ctx.lineTo(face.pts[2].sx, face.pts[2].sy);
+      ctx.lineTo(face.pts[3].sx, face.pts[3].sy);
+      ctx.closePath();
+      ctx.strokeStyle = palette.stroke;
       ctx.stroke();
     }
 
@@ -5105,7 +7894,7 @@
       ctx.lineWidth = Math.max(1.15, cam.scale * 0.044);
     }
 
-    // Parcel Top Face
+    // Parcel Top Face Fill
     ctx.beginPath();
     ctx.moveTo(t0.sx, t0.sy);
     ctx.lineTo(t1.sx, t1.sy);
@@ -5114,9 +7903,8 @@
     ctx.closePath();
     ctx.fillStyle = highlightBadge ? '#fff6db' : palette.top;
     ctx.fill();
-    ctx.stroke();
 
-    // Top Center Packing Tape Strip + Seam Line
+    // Top Center Packing Tape Strip
     const tp0 = localPt(-0.49, -0.1, z1 + 0.002);
     const tp1 = localPt(0.49, -0.1, z1 + 0.002);
     const tp2 = localPt(0.49, 0.1, z1 + 0.002);
@@ -5130,9 +7918,74 @@
     ctx.fillStyle = tapeFill;
     ctx.fill();
 
-    if (highlightBadge) {
-      const topCenter = projectPoint3D(wx, wy, z1, cam);
-      const r = Math.max(9.5, cam.scale * 0.34);
+    // Clipped Inter-Box Cast & Plumb Shadows from Higher Parcels onto Top Face
+    if (
+      shadowInfo &&
+      ((shadowInfo.topShadowHulls && shadowInfo.topShadowHulls.length > 0) ||
+        (shadowInfo.topPlumbHulls && shadowInfo.topPlumbHulls.length > 0))
+    ) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(t0.sx, t0.sy);
+      ctx.lineTo(t1.sx, t1.sy);
+      ctx.lineTo(t2.sx, t2.sy);
+      ctx.lineTo(t3.sx, t3.sy);
+      ctx.closePath();
+      ctx.clip();
+
+      if (shadowInfo.topShadowHulls.length > 0) {
+        ctx.beginPath();
+        for (let s = 0; s < shadowInfo.topShadowHulls.length; s++) {
+          traceHullSubpath(ctx, shadowInfo.topShadowHulls[s]);
+        }
+        ctx.fillStyle = 'rgba(26, 17, 8, 0.175)';
+        ctx.fill();
+      }
+
+      if (shadowInfo.topPlumbHulls.length > 0) {
+        for (let p = 0; p < shadowInfo.topPlumbHulls.length; p++) {
+          const entry = shadowInfo.topPlumbHulls[p];
+          ctx.beginPath();
+          if (traceHullSubpath(ctx, entry.hull)) {
+            ctx.fillStyle = `rgba(22, 14, 6, ${entry.alpha.toFixed(3)})`;
+            ctx.fill();
+          }
+        }
+      }
+      ctx.restore();
+    }
+
+    // Crisp Parcel Top Border Stroke on top of tape & cast shadows
+    ctx.beginPath();
+    ctx.moveTo(t0.sx, t0.sy);
+    ctx.lineTo(t1.sx, t1.sy);
+    ctx.lineTo(t2.sx, t2.sy);
+    ctx.lineTo(t3.sx, t3.sy);
+    ctx.closePath();
+    ctx.strokeStyle = palette.stroke;
+    ctx.lineWidth = Math.max(1.15, cam.scale * 0.044);
+    ctx.stroke();
+  }
+
+  // Dedicated top-layer pass so end-of-round count numbers are never occluded by any 3D box
+  function drawRevealCountBadgesOverlay(ctx, renderItems, cam, levelId) {
+    const r = Math.max(9.5, cam.scale * 0.34);
+    ctx.save();
+    ctx.font = `800 ${Math.max(11, Math.round(cam.scale * 0.38))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (let i = 0; i < renderItems.length; i++) {
+      const it = renderItems[i];
+      if (it.type !== 'cube' || !it.badge) continue;
+      if (
+        levelId === 'conveyor' &&
+        (it.wx < CONVEYOR_ENTRY_X + 0.08 || it.wz < -1.15)
+      ) {
+        continue;
+      }
+
+      const topCenter = projectPoint3D(it.wx, it.wy, it.wz + 1, cam);
       ctx.beginPath();
       ctx.arc(topCenter.sx, topCenter.sy, r, 0, Math.PI * 2);
       ctx.fillStyle = '#1d4f91';
@@ -5141,11 +7994,9 @@
       ctx.lineWidth = 1.6;
       ctx.stroke();
       ctx.fillStyle = '#ffffff';
-      ctx.font = `800 ${Math.max(11, Math.round(cam.scale * 0.38))}px system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(String(highlightBadge), topCenter.sx, topCenter.sy + 0.5);
+      ctx.fillText(String(it.badge), topCenter.sx, topCenter.sy + 0.5);
     }
+    ctx.restore();
   }
 
   function drawRat3D(ctx, rat, cam) {
@@ -5558,14 +8409,18 @@
     let spanUnits = G * 1.36 + 0.65;
     if (levelId === 'still') {
       spanUnits = (G + 1.12) * 1.35 + 0.72;
+    } else if (levelId === 'rotate') {
+      spanUnits = (G + 1.72) * 1.36 + 0.8;
     } else if (levelId === 'slide') {
       spanUnits = (G + 1.05) * 1.35 + 0.72;
     } else if (levelId === 'truck') {
       spanUnits = (G + 1.55) * 1.38 + 0.85;
+    } else if (levelId === 'carriers') {
+      spanUnits = (G + 0.96) * 1.35 + 0.72;
     } else if (levelId === 'ship') {
       spanUnits = (G + 1.15) * 1.38 + 0.85;
     } else if (levelId === 'conveyor') {
-      spanUnits = G * 1.56 + 1.4;
+      spanUnits = G * 1.64 + 1.55;
     }
     const scale = Math.min(availW / spanUnits, availH / (spanUnits * 0.81), 68);
 
@@ -5601,6 +8456,10 @@
       updateDistractionEntities(dtSec, tSec, motionAmp);
     }
 
+    try {
+      updateLevelAmbientAudio(levelId, tSec);
+    } catch (_) {}
+
     let yaw = BASE_YAW;
     let roll = 0;
     let shakeX = 0;
@@ -5631,10 +8490,35 @@
       truckBodyRoll = (tr ? tr.bodyRoll3D : 0) * motionAmp;
       shakeX = Math.sin(tSec * 28) * 1.1 * motionAmp;
       shakeY = (Math.cos(tSec * 24) * 1.1 - jolt * 4.5) * motionAmp;
+
+      if (tr) {
+        if (state.phase === 'playing') {
+          const bumpIdx = Math.floor(tSec / 1.45);
+          if (bumpIdx > (tr.prevBumpIdx || 0)) {
+            tr.prevBumpIdx = bumpIdx;
+            playTruckRoadBumpSound();
+          }
+        }
+        // Locked to the exact boolean formula in drawPostalTruckForeground (Math.floor(tSec * 7.5) % 2 === 0)
+        const blinking =
+          state.phase === 'playing' && (tr.phase === 'signal' || tr.phase === 'turning');
+        const blinkOn = blinking && Math.floor(tSec * 7.5) % 2 === 0;
+        if (blinkOn !== Boolean(tr.prevBlinkOn)) {
+          tr.prevBlinkOn = blinkOn;
+          playTruckBlinkerClick(blinkOn);
+        }
+      }
     }
 
     const cam = {
-      cx: levelId === 'ship' ? 0 : levelId === 'truck' ? (G - 1) / 2 - 0.38 : (G - 1) / 2,
+      cx:
+        levelId === 'ship'
+          ? 0
+          : levelId === 'truck'
+          ? (G - 1) / 2 - 0.38
+          : levelId === 'conveyor'
+          ? (G - 1) / 2 + 0.18
+          : (G - 1) / 2,
       cy: levelId === 'ship' ? 0 : (G - 1) / 2,
       rollCenterY: (G - 1) / 2,
       truckBodyRoll,
@@ -5649,8 +8533,14 @@
         availH *
           (levelId === 'ship'
             ? 0.55
-            : levelId === 'still' || levelId === 'truck' || levelId === 'slide'
-            ? 0.62
+            : levelId === 'conveyor'
+            ? 0.56
+            : levelId === 'still' ||
+              levelId === 'rotate' ||
+              levelId === 'truck' ||
+              levelId === 'slide' ||
+              levelId === 'carriers'
+            ? 0.61
             : 0.58),
       shakeX,
       shakeY,
@@ -5679,7 +8569,7 @@
           state.phase === 'reveal' && c.wx >= CONVEYOR_ENTRY_X - 0.12 ? c.order : 0;
         const ry = (c.wx - cam.cx) * cam.sinYaw + (c.wy - cam.cy) * cam.cosYaw;
         const baseDepth = ry * COS_PITCH + (c.wz + 0.5) * SIN_PITCH;
-        // Exact Z-slab + Entry-portal partitioning so 3-high irregular stacks & Entry Hood never glitch
+        // Exact Z-slab + Entry-portal partitioning so 3-high irregular stacks & falling boxes sort cleanly
         const depth =
           (c.wx < CONVEYOR_ENTRY_X + 0.08 ? -100 : 100) + c.wz * 10 + baseDepth;
         renderItems.push({
@@ -5765,6 +8655,10 @@
       });
     }
 
+    const cubeItems = renderItems.slice();
+    drawBoxFloorShadows(ctx2d, cubeItems, cam, levelId);
+    precomputeCubeInterShadows(cubeItems, cam);
+
     if (levelId === 'conveyor') {
       renderItems.push({
         type: 'conveyor_entry',
@@ -5822,7 +8716,8 @@
           cam,
           palette,
           item.badge,
-          item.localYaw
+          item.localYaw,
+          item.shadowInfo
         );
         if (item.carrier) {
           drawCarriedCubeGloves(ctx2d, item.cubeRef, item.carrier, cam);
@@ -5845,7 +8740,7 @@
     } else if (levelId === 'ship') {
       drawShipForeground(ctx2d, cam);
     } else if (levelId === 'conveyor') {
-      drawConveyorExitHood(ctx2d, cam, 1);
+      drawConveyorDropChuteForeground(ctx2d, cam);
     } else if (levelId === 'sway') {
       const pZ = state.sway ? state.sway.platformZ : 0;
       const minC = -0.65;
@@ -5863,6 +8758,10 @@
       });
     }
 
+    if (state.phase === 'reveal') {
+      drawRevealCountBadgesOverlay(ctx2d, renderItems, cam, levelId);
+    }
+
     ctx2d.restore();
   }
 
@@ -5877,8 +8776,11 @@
       });
     }
 
-    renderCanvas(nowMs);
-    requestAnimationFrame(tick);
+    try {
+      renderCanvas(nowMs);
+    } finally {
+      requestAnimationFrame(tick);
+    }
   }
 
   function bindInstantTap(button, handler, playerNum) {
@@ -5939,6 +8841,19 @@
       },
       { passive: false }
     );
+
+    if (dom.centerMute) {
+      dom.centerMute.addEventListener(
+        'pointerdown',
+        (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setMuted(!state.muted);
+          pulseHaptic(8);
+        },
+        { passive: false }
+      );
+    }
 
     let centerTapTimes = [];
     if (dom.centerStage) {

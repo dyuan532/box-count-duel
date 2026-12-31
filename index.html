@@ -110,6 +110,49 @@
         <span id="center-flip-icon" class="center-flip-icon">↻</span>
       </button>
 
+      <button
+        id="center-mute"
+        type="button"
+        class="btn-center-mute"
+        aria-label="Mute Sound"
+        aria-pressed="false"
+        title="Mute / Unmute Sound"
+      >
+        <span id="center-mute-icon" class="center-mute-icon">
+          <svg
+            id="center-mute-on"
+            class="mute-svg"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" />
+            <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+            <path d="M18.8 5.8a9 9 0 0 1 0 12.4" />
+          </svg>
+          <svg
+            id="center-mute-off"
+            class="mute-svg"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            hidden
+            aria-hidden="true"
+          >
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" />
+            <line x1="22" y1="9" x2="16" y2="15" />
+            <line x1="16" y1="9" x2="22" y2="15" />
+          </svg>
+        </span>
+      </button>
+
       <div class="canvas-wrap">
         <canvas id="cube-canvas" aria-label="3D Postal Parcels View"></canvas>
       </div>
@@ -118,11 +161,20 @@
       <div id="start-overlay" class="stage-start-overlay">
         <div id="start-card" class="stage-start-card mail-truck" aria-label="Postal Mail Truck Difficulty Selector">
           <div class="truck-ground-shadow" aria-hidden="true"></div>
+          <div class="truck-exhaust" aria-hidden="true">
+            <span class="exhaust-puff p1"></span>
+            <span class="exhaust-puff p2"></span>
+            <span class="exhaust-puff p3"></span>
+            <span class="exhaust-puff p4"></span>
+            <span class="exhaust-puff p5"></span>
+            <span class="exhaust-puff p6"></span>
+          </div>
 
           <div class="truck-chassis">
-            <!-- Rear Tail-Lamp & Step Bumper -->
+            <!-- Rear Tail-Lamp, Step Bumper & Tailpipe -->
             <span class="truck-taillight" aria-hidden="true"></span>
             <span class="truck-rear-bumper" aria-hidden="true"></span>
+            <span class="truck-tailpipe" aria-hidden="true"></span>
 
             <!-- Corrugated White Cargo Box Side Panel Holding Easy / Medium / Hard -->
             <div class="truck-cargo">
